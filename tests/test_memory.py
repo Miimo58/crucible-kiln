@@ -329,6 +329,22 @@ def test_start_facts_are_read_by_container_name():
     assert "-u" not in call
 
 
+def test_gpu_device_mapped_before_the_table_is_not_kept_as_the_ple_file(tmp_path):
+    proc, cg, _, _ = fake_host(tmp_path)
+    inside = "/models/pack/ngram_embedding.safetensors"
+    table = proc / "11" / "root" / inside.lstrip("/")
+    table.parent.mkdir(parents=True)
+    table.write_bytes(b"p" * 4096 * 3)
+    gpu = "7e0000000000-7e0000009000 rw-s 00000000 00:05 9 /dev/dri/renderD128\n"
+    maps = proc / "11" / "maps"
+    maps.write_text(gpu)  # a loading engine: its weights are mapped, its table is not yet
+    probe = mem.EngineProbe(proc=proc, cgroup_root=cg, cache_bytes=lambda p: 4096)
+    assert "ple_file" not in probe.disk(UNIT, 4096 * 3)
+    maps.write_text(gpu + f"7f0000000000-7f0000003000 r--p 00000000 103:02 5 {inside}\n")
+    d = probe.disk(UNIT, 4096 * 3)
+    assert d["ple_file"] == 4096 * 3 and d["ple_ram"] == 4096
+
+
 def test_ple_file_is_resolved_through_process_root(tmp_path):
     proc, cg, _, _ = fake_host(tmp_path)
     inside = "/models/pack/ngram_embedding.safetensors"  # the container's path: the host has no such file

@@ -293,6 +293,8 @@ class EngineProbe:
                         continue
                     lo, hi = (int(x, 16) for x in parts[0].split("-"))
                     path = parts[5].strip()
+                    if path.startswith("/dev/"):  # the GPU maps as much as the weights, before the table is there
+                        continue
                     mapped[path] = mapped.get(path, 0) + hi - lo
         except (OSError, ValueError):
             return None
