@@ -22,6 +22,9 @@ a lone prefill sets a new anchor. A job the engine starts itself is skipped when
 The last-line pairing, replayed against 3 h of a test machine's logs (a batch client with 1k-token prompts
 that do not stream, two at a time): 1303 of 1410 such requests reached decode live (before it: 1), 2 went to
 the wrong stream, and the streamed requests kept their pairings.
+
+An external engine needs none of this: its streams come from the engine's own list of requests
+(collect/kv_pool.py), so each number is known (`know`) and a number not known pairs with nothing.
 """
 from __future__ import annotations
 
@@ -45,6 +48,15 @@ class ProgressPairs:
         self.retired: OrderedDict[tuple[str, int], tuple[str, float]] = OrderedDict()  # key -> (id, when)
         self.anchor: dict[str, tuple[int, str]] = {}  # profile -> latest (engine number, id)
         self.extra: dict[str, list[tuple[int, float]]] = {}  # profile -> (engine number, when) of no gateway start
+        self.numbered: set[str] = set()  # profiles whose streams come with their engine number
+        self.known: dict[tuple[str, int], str] = {}  # (profile, engine number) -> id, while the stream is open
+
+    def know(self, profile: str, req: int, rid: str) -> None:
+        self.known[(profile, req)] = rid
+
+    def ended(self, rid: str) -> None:
+        for key in [k for k, v in self.known.items() if v == rid]:
+            del self.known[key]
 
     def started(self, profile: str, rid: str, ts: float) -> None:
         order = self.starts.setdefault(profile, [])
@@ -102,6 +114,8 @@ class ProgressPairs:
         however long it decodes (Crucible's second job of a think turn it closes writes the first job's number).
         """
         key = (profile, req)
+        if profile in self.numbered:
+            return self.known.get(key)
         retired = self.retired.get(key)
         if retired is not None:
             if now - retired[1] < RETIRED_S or retired[0] in live:
@@ -147,6 +161,8 @@ class ProgressPairs:
         and the decode line is the first sign that it decodes. The start order is not sure enough for that.
         """
         key = (profile, req)
+        if profile in self.numbered:
+            return self.known.get(key)
         known = self.retired.get(key, (self.pairs.get(key),))[0]
         if known is not None:
             return known if known in decoding or known in waiting else None

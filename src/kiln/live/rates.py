@@ -23,6 +23,10 @@ back until they close, so a stream can be silent for a minute while the engine
 decodes. Its decode lines (about one a second) give the stream's real count and
 rate: while its last line is recent the stream shows them, and the chart counts
 the tokens they report beyond those already counted from arrivals.
+
+An external engine has no gateway (collect/kv_pool.py): its events come from the engine's own token counter,
+about once a second. They carry the rate between two readings (`tps`), because a window over arrival times
+would swing with the reading's delay, and their counts are exact.
 """
 from __future__ import annotations
 
@@ -153,7 +157,13 @@ class LiveState:
         self._lost: dict[str, Stream] = {}  # streams from before a lost gateway feed, until its hello
         self._viewed: float | None = None  # the last view's time: engine shares are counted between views
         self.progress_pairs = ProgressPairs()  # engine request numbers -> streams (live/pairing.py)
+        self.counted: set[str] = set()  # profiles whose events come from the engine's own token counter
         self.ended: deque = deque()  # (id, profile, started, first_token, ended) of recently ended streams
+
+    def engine_counted(self, profile: str) -> None:
+        """This profile's streams come from the engine's own list of requests, with exact counts."""
+        self.counted.add(profile)
+        self.progress_pairs.numbered.add(profile)
 
     # -- gateway events ------------------------------------------------------
     def on_event(self, ev: dict) -> None:
@@ -177,7 +187,11 @@ class LiveState:
                     s.arrived = s.charted = s.total * self.ratio(s.profile)
                     s.chart_from_engine = False
         elif kind == "req.start":
-            self._stream(ev["id"], ev)
+            s = self._stream(ev["id"], ev)
+            if ev.get("total"):  # it ran before anyone counted: only what follows is new (collect/kv_pool.py)
+                s.total, s.first_token = ev["total"], ev.get("first_token")
+                s.arrived = s.charted = s.total * self.ratio(s.profile)
+                s.chart_from_engine = False
         elif kind == "req.first_token" and (s := self.streams.get(ev["id"])):
             self._begin_decode(s, ev["ts"])
         elif kind == "req.tokens" and (s := self.streams.get(ev["id"])):
@@ -189,6 +203,8 @@ class LiveState:
             s.total = ev.get("total", s.total + len(ev["t"]))
             if s.first_token is None and ev["t"]:
                 s.first_token = ev["t"][0]
+            if ev.get("tps") is not None and s.first_token is not None:  # the engine's own rate
+                s.engine_decode, s.engine_at = (s.total, ev["at"] - s.first_token, ev["tps"]), ev["at"]
         elif kind == "req.end":
             now = self.clock()
             s = self.streams.get(ev["id"])
@@ -200,6 +216,7 @@ class LiveState:
             while self.ended and self.ended[0][4] < now - ENDED_KEPT_S:
                 self.ended.popleft()
             self.progress_pairs.finished(ev["id"], now)
+            self.progress_pairs.ended(ev["id"])
 
     def feed_lost(self) -> None:
         """The gateway feed dropped: its hello will say what still runs. Until then nothing is live."""
@@ -335,6 +352,8 @@ class LiveState:
         return 1.0
 
     def decode_exact(self, profile: str | None) -> bool:
+        if profile in self.counted:
+            return True
         q = self._counts.get(profile or "")
         return bool(q) and all(abs(c - e) <= EXACT_TOLERANCE for c, e in q)
 

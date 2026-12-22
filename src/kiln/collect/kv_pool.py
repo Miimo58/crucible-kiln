@@ -1,0 +1,249 @@
+"""Live requests of an external engine, from Crucible's `GET /v1/crucible/kv-pool`.
+
+No gateway stands before an external engine (engines/external.py), so nothing sends the live events that
+live/rates.py counts. Crucible's kv-pool snapshot lists its running requests with their generated tokens.
+KvPoolPoller reads it once a second and sends LiveState the same events the gateway would: req.start,
+req.first_token, req.tokens and req.end. New tokens are spread over the time between two snapshots.
+
+A snapshot names a request `req-<n>`, and the journal lines carry the same number, so a progress line goes to
+its stream by number. Numbers restart from 1 with the container: a stream's id holds the container's id, and a
+line older than the container is left out.
+
+Never counted twice:
+- A request already running at the first snapshot starts from its present count (Kiln restarted).
+- So does one resumed after a pause: Crucible gives it a new number and counts its earlier tokens again.
+- A request whose turn line arrived does not come back from a snapshot taken before its end.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Callable
+
+import aiohttp
+
+from kiln.engines.external import ExternalRuntime
+from kiln.live.rates import LiveState
+
+PATH = "/v1/crucible/kv-pool"
+POLL_S = 1.0
+TIMEOUT_S = 2.0
+KEEP = 4096  # finished request numbers kept: a late snapshot or line names a recent one
+KEEP_REPORTS = 64  # requests whose progress lines wait for a snapshot that shows them
+MIN_SPAN_S = 0.05  # a shorter interval gives no rate
+REQ_ID = re.compile(r"req-([0-9]{1,18})")
+
+
+def _count(v) -> int | None:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
+
+
+def _dict(v) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
+@dataclass(frozen=True)
+class PoolFigures:
+    """The pool's sizes in the latest snapshot. None: the engine did not say."""
+    container_id: str
+    ts: float
+    allocated_bytes: int | None  # GPU memory of the pool's segments
+    active_tokens: int | None  # positions of running requests; cached ones can be evicted at any time
+    total_tokens: int | None
+
+
+@dataclass
+class _Request:
+    rid: str
+    total: int  # tokens counted so far
+    at: float  # up to this time
+    first: float | None = None  # its first token
+    prefill_end: float | None = None  # when its last prefill report was written
+
+
+def _items(snapshot: dict) -> dict[int, dict]:
+    """The running requests by number. An item without a number or a token count is left out."""
+    items = _dict(snapshot.get("sessions")).get("items")
+    out = {}
+    for it in items if isinstance(items, list) else ():
+        m = REQ_ID.fullmatch(it["id"]) if isinstance(it, dict) and isinstance(it.get("id"), str) else None
+        if m and _count(it.get("generated_tokens")) is not None:
+            out[int(m[1])] = it
+    return out
+
+
+class KvPoolPoller:
+    def __init__(self, ready: Callable[[], ExternalRuntime | None], runtime: Callable[[], ExternalRuntime | None],
+                 live: LiveState, describe: Callable[[str], dict], clock=time.time):
+        # ready(): the container to read, None while no engine is ready. runtime(): the container, ready or not.
+        # describe(profile): the client and model that its streams show.
+        self.ready, self.runtime, self.live, self.describe, self.clock = ready, runtime, live, describe, clock
+        self.poll_s, self.timeout_s = POLL_S, TIMEOUT_S
+        self.latest: PoolFigures | None = None
+        self._container: str | None = None
+        self._at: float | None = None  # the last snapshot's own time; None: none read since the engine was ready
+        self._running: dict[int, _Request] = {}
+        self._ended: OrderedDict[int, None] = OrderedDict()  # numbers whose turn line arrived
+        self._seen: OrderedDict[int, None] = OrderedDict()  # numbers that had a stream
+        self._reports: OrderedDict[int, list[tuple]] = OrderedDict()
+
+    # -- reading ---------------------------------------------------------------
+    async def run(self) -> None:
+        async with aiohttp.ClientSession() as session:
+            while True:
+                start = time.monotonic()
+                rt = self.ready()
+                if rt is None:
+                    self.idle()
+                else:
+                    ok, snapshot = await self._read(session, rt.port)
+                    # The engine can stop, or another container start, while the read waits.
+                    if ok and self.ready() == rt:
+                        self.apply(snapshot, rt)
+                await asyncio.sleep(max(0.0, self.poll_s - (time.monotonic() - start)))
+
+    async def _read(self, session: aiohttp.ClientSession, port: int) -> tuple[bool, object]:
+        """(whether the engine answered, its JSON). A failed read changes nothing: the next one tells."""
+        try:
+            async with session.get(f"http://127.0.0.1:{port}{PATH}",
+                                   timeout=aiohttp.ClientTimeout(total=self.timeout_s)) as r:
+                if r.status == 404:  # an engine without the page
+                    return True, None
+                return r.status == 200, await r.json() if r.status == 200 else None
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError):
+            return False, None
+
+    # -- snapshots -------------------------------------------------------------
+    def idle(self) -> None:
+        """No engine is ready: nothing is live, and the next first snapshot is a new start."""
+        for n in list(self._running):
+            self._end(n)
+        self.latest = self._at = None
+
+    def _adopt(self, rt: ExternalRuntime) -> None:
+        if rt.container_id != self._container:
+            self.idle()
+            self._container = rt.container_id
+            self._ended.clear()
+            self._seen.clear()
+            self._reports.clear()
+
+    def apply(self, snapshot, rt: ExternalRuntime) -> None:
+        self._adopt(rt)
+        snapshot = _dict(snapshot)
+        ts = _num(snapshot.get("timestamp_s"))
+        if snapshot.get("supported") is not True or ts is None:
+            self.idle()
+            return
+        if ts == self._at:  # a busy engine returns its last snapshot again
+            return
+        first, self._at = self._at is None, ts
+        tokens = _dict(snapshot.get("tokens"))
+        self.latest = PoolFigures(rt.container_id, ts, _count(_dict(snapshot.get("segments")).get("allocated_bytes")),
+                                  _count(tokens.get("active_tokens")), _count(tokens.get("total_tokens")))
+        items = _items(snapshot)
+        for n in [n for n in self._running if n not in items]:
+            self._end(n)
+        for n, it in items.items():
+            if n not in self._ended:
+                r = self._running.get(n) or self._start(n, it, ts, rt, first)
+                self._progress(r, it["generated_tokens"], ts)
+
+    def _start(self, n: int, it: dict, ts: float, rt: ExternalRuntime, first: bool) -> _Request:
+        # A paused request's age counts from its pause, so its start is not known.
+        age = (_num(it.get("age_s")) or 0.0) if it.get("state") != "paused" else 0.0
+        started = max(rt.started_at, ts - age)
+        r = _Request(f"{rt.container_id[:12]}-{n}", 0, started)
+        event = {"type": "req.start", "id": r.rid, "ts": started, "profile": rt.profile, **self.describe(rt.profile)}
+        generated = it["generated_tokens"]
+        if generated and (first or _count(it.get("paused_count")) or n in self._seen):
+            # Its tokens so far were made before Kiln looked, or under another number: only new ones count.
+            r.total, r.at, r.first = generated, ts, started
+            event |= {"total": generated, "first_token": started}
+        self._running[n] = r
+        self._note(self._seen, n)
+        self.live.on_event(event)
+        self.live.progress_pairs.know(rt.profile, n, r.rid)
+        for report in self._reports.pop(n, ()):
+            self._report(r, rt.profile, n, report)
+        return r
+
+    def _progress(self, r: _Request, generated: int, ts: float) -> None:
+        """Count a request's tokens up to `ts`, at even steps since its last count."""
+        new = max(0, generated - r.total)
+        if new and r.first is None:
+            r.first = max(r.at, r.prefill_end) if r.prefill_end is not None and r.prefill_end < ts else r.at
+            self.live.on_event({"type": "req.first_token", "id": r.rid, "ts": r.first})
+        if r.first is not None:
+            begin = min(max(r.at, r.first), ts)
+            span = ts - begin
+            self.live.on_event({"type": "req.tokens", "id": r.rid, "t": [begin + span * (i + 0.5) / new for i in range(new)],
+                                "total": r.total + new, "at": ts, "tps": new / span if span >= MIN_SPAN_S else None})
+        r.total, r.at = r.total + new, max(r.at, ts)
+
+    def _end(self, n: int) -> None:
+        r = self._running.pop(n)
+        self._reports.pop(n, None)
+        self.live.on_event({"type": "req.end", "id": r.rid})
+
+    @staticmethod
+    def _note(numbers: OrderedDict, n: int) -> None:
+        numbers[n] = None
+        while len(numbers) > KEEP:
+            numbers.popitem(last=False)
+
+    # -- journal lines ---------------------------------------------------------
+    def _current(self, profile: str, ts: float) -> bool:
+        """Whether a line written at `ts` belongs to the container that runs now."""
+        rt = self.runtime()
+        if rt is None or rt.profile != profile or ts < rt.started_at:
+            return False
+        self._adopt(rt)
+        return True
+
+    def on_progress(self, profile: str, done: int, total: int, elapsed_s: float, ts: float, step: int | None,
+                    n: int | None) -> None:
+        if n is None or not self._current(profile, ts) or n in self._ended:
+            return
+        report = (done, total, elapsed_s, ts, step)
+        if (r := self._running.get(n)) is not None:
+            self._report(r, profile, n, report)
+        elif n not in self._seen:  # its first snapshot is still to come
+            self._reports.setdefault(n, []).append(report)
+            while len(self._reports) > KEEP_REPORTS:
+                self._reports.popitem(last=False)
+
+    def _report(self, r: _Request, profile: str, n: int, report: tuple) -> None:
+        done, total, elapsed_s, ts, step = report
+        if done >= total:
+            r.prefill_end = ts
+        self.live.set_prefill_progress(profile, done, total, elapsed_s=elapsed_s, at=ts, step=step, req=n)
+
+    def on_drafts(self, profile: str, n: int, proposed: int, accepted: int, ts: float) -> None:
+        r = self._running.get(n) if self._current(profile, ts) else None
+        if r is not None and r.first is not None:
+            self.live.set_decode_drafts(profile, n, proposed, accepted, at=ts)
+
+    def on_turn(self, profile: str, n: int, ts: float, *, completion: int | None, decode_s: float | None,
+                split: bool) -> None:
+        """A request's turn line: its last tokens, then its end. split: the line also counts the tokens of the job
+        that continued a closed think block, which has its own number and stream."""
+        if not self._current(profile, ts):
+            return
+        self._note(self._ended, n)
+        self._reports.pop(n, None)
+        r = self._running.get(n)
+        if r is None:
+            return
+        if completion is not None and not split:
+            if r.first is None and decode_s is not None:
+                r.prefill_end = ts - decode_s
+            self._progress(r, completion, ts)
+        self._end(n)

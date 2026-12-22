@@ -24,7 +24,8 @@ from kiln import SCHEMA_VERSION, netguard
 from kiln.collect.hw import Sensors
 from kiln.collect.memory import MemorySampler, start_facts as memory_start_facts
 from kiln.collect import engines, spread
-from kiln.collect.ingest import Ingestor
+from kiln.collect.ingest import LOCAL_DEVICE, Ingestor
+from kiln.collect.kv_pool import KvPoolPoller
 from kiln.collect.sources import GatewayFeed, GatewayFiles, JournalFollower
 from kiln.config import Config, bind_host, describe_addresses, local_host, url_host
 from kiln.dash.panel_sync import MSG_MAX_BYTES, PanelSync, tick_inputs
@@ -251,6 +252,12 @@ class Dash:
             self.manager = Manager(cfg, self.state, on_event=self._engine_event,
                                    gtt_used=lambda: self.sensors.sample().get("gtt_used_bytes"), **runner)
         self.ingest.is_probe = self.manager.is_probe
+        self.kv_poller: KvPoolPoller | None = None  # an external engine's live requests
+        if cfg.external:
+            for name in cfg.profiles:
+                self.live.engine_counted(name)
+            self.kv_poller = KvPoolPoller(self._ready_runtime, lambda: self.manager.runtime, self.live,
+                                          self._external_stream, clock)
         self.kv_pool: dict[str, dict] = {}
         self.last = queries.last_request(self.conn, cfg.host)
         self.browsers: dict[web.WebSocketResponse, asyncio.Queue] = {}  # browser -> its send queue
@@ -331,6 +338,8 @@ class Dash:
                  "engine cache": self._engine_cache_loop, "colours": self._colour_loop}
         if not self.cfg.external:  # no gateway stands before an external engine
             loops |= {"gateway files": self.files.run, "gateway feed": self.feed.run}
+        if self.kv_poller:
+            loops["kv pool"] = self.kv_poller.run
         if self.cfg.openrouter_enabled:
             loops["prices"] = self._price_loop
         return loops
@@ -406,6 +415,16 @@ class Dash:
             return notes
         await self._apply(self._tx(work))
 
+    def _ready_runtime(self):
+        """The external container that serves now, None while none is ready."""
+        rt, st = self.manager.runtime, self.state.read()
+        return rt if rt is not None and st.serving and st.profile == rt.profile else None
+
+    def _external_stream(self, profile: str) -> dict:
+        """What a live stream of an external engine shows: the client that its stored request will have."""
+        p = self.cfg.profiles[profile]
+        return {"model": p.model, "client": {"key": LOCAL_DEVICE, "name": self.cfg.host, "label": p.container_name}}
+
     async def _on_feed(self, ev: dict) -> None:
         self.live.on_event(ev)
         if ev.get("type") == "req.end" and isinstance(ev.get("record"), dict):
@@ -425,12 +444,20 @@ class Dash:
                     self._today_dirty.set()
                     await self.broadcast({"type": "request", "request": row})
             elif kind == "progress":
-                self.live.set_prefill_progress(note[1], note[2], note[3], elapsed_s=note[4], at=note[5],
-                                               step=note[6], req=note[7])
+                if self.kv_poller:
+                    self.kv_poller.on_progress(*note[1:])
+                else:
+                    self.live.set_prefill_progress(note[1], note[2], note[3], elapsed_s=note[4], at=note[5],
+                                                   step=note[6], req=note[7])
                 if self.live.progress_changed:
                     self._tick_wake.set()
             elif kind == "continuation":
                 self.live.set_continuation(note[1], note[2])
+            elif kind == "decode_drafts" and self.kv_poller:  # the tokens come from kv-pool
+                self.kv_poller.on_drafts(*note[1:6])
+            elif kind == "turn" and self.kv_poller:
+                _, profile, req, completion, decode_s, split, ts = note
+                self.kv_poller.on_turn(profile, req, ts, completion=completion, decode_s=decode_s, split=split)
             elif kind == "decode_drafts":
                 self.live.set_decode_drafts(note[1], note[2], note[3], note[4], tokens=note[6], elapsed_s=note[7],
                                             at=note[5])
@@ -534,6 +561,9 @@ class Dash:
             pool = self.kv_pool.get(p.name)
             if pool and pool["pool_ts"] >= st.since:  # a reading from before this engine started is stale
                 kv.update(pool)
+            live = self.kv_poller.latest if self.kv_poller else None
+            if live and st.serving and live.active_tokens is not None and live.total_tokens:
+                kv.update(pool_used=live.active_tokens, pool_total=live.total_tokens, pool_ts=live.ts)
         return {"profile": st.profile, "label": p.label if p else None, "engine": p.engine if p else None,
                 "model": p.model if p else None, "state": st.state, "since": st.since, "target": st.target,
                 "detail": st.detail, "phase": st.phase, "phase_since": st.phase_since, "kv": kv,

@@ -20,8 +20,9 @@ and joined there, which survives restarts:
 Every method returns notes for the live view: ("request", id),
 ("progress", profile, done, total, elapsed_s, ts, step, engine request number or None),
 ("continuation", profile, engine request number), ("decode_drafts", profile, engine request number, proposed,
-accepted, ts, completion tokens, seconds since the first token), ("kv", profile, used, total, ts) and
-("exactness", profile, completion, events).
+accepted, ts, completion tokens, seconds since the first token), ("kv", profile, used, total, ts),
+("exactness", profile, completion, events) and, for an external engine, ("turn", profile, engine request number,
+completion, decode seconds, whether the line counts a second job's tokens, ts).
 """
 from __future__ import annotations
 
@@ -531,6 +532,11 @@ class Ingestor:
             notes.append(("prefill_rate", meta["profile"], prefill_rate))
         if rec.get("pool_total") and meta["profile"]:
             notes.append(("kv", meta["profile"], rec["pool_used"], rec["pool_total"], ts))
+        prof = self.by_container.get(container)
+        if prof and prof.external and (req := engine_number(rec.get("req"))) is not None:
+            # No gateway tells the live view that the request ended (collect/kv_pool.py).
+            notes.append(("turn", prof.name, req, rec.get("completion"), rec.get("decode_s"),
+                          "generated_tokens" in rec, ts))
         if rec.get("failed"):
             if meta["profile"] is None:  # the gateway records failures of its own requests
                 self._insert_engine_row(container, meta, rec, ts, "direct", status=500,
