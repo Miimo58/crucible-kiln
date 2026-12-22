@@ -10,7 +10,8 @@ export const RAM_BANDS = [
     note: 'The engine\'s weight arena (its start line)' },
   { key: 'kv', label: 'KV cache', group: 'gpu', color: '#2f6bb3',
     note: 'Each slot\'s attention KV for its whole context, made when the engine starts '
-      + '(its sequence storage line less the fixed state, times the slots)' },
+      + '(its sequence storage line less the fixed state, times the slots). An engine with one KV pool for all '
+      + 'slots: the memory the pool holds now' },
   { key: 'recurrent', label: 'Recurrent state', group: 'gpu', color: '#3d78bf',
     note: 'Each slot\'s linear-attention (Gated DeltaNet) state; a fixed size that does not grow with the '
       + 'context (fixed_state_bytes on the sequence storage line, times the slots)' },

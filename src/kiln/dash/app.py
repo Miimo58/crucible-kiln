@@ -22,7 +22,7 @@ from aiohttp import WSMsgType, web
 
 from kiln import SCHEMA_VERSION, netguard
 from kiln.collect.hw import Sensors
-from kiln.collect.memory import MemorySampler, start_facts as memory_start_facts
+from kiln.collect.memory import MemorySampler, container_start_facts, start_facts as memory_start_facts
 from kiln.collect import engines, spread
 from kiln.collect.ingest import LOCAL_DEVICE, Ingestor
 from kiln.collect.kv_pool import KvPoolPoller
@@ -242,7 +242,8 @@ class Dash:
         self.mem: dict | None = None  # the last hw.mem reading, {"ts", "ram", "disk", ...}
         self._mem_task: asyncio.Task | None = None
         self.mem_start_facts = start_facts or memory_start_facts
-        self._mem_seeded: dict[str, float] = {}  # profile -> when its start lines were last looked for
+        self.container_start_facts = container_start_facts
+        self._mem_seeded: dict[str, float] = {}  # unit -> when its start lines were last looked for
         runner = {"runner": unit_runner} if unit_runner else {}
         if manager is not None:
             self.manager = manager
@@ -674,15 +675,25 @@ class Dash:
     async def sample_mem(self, now: float) -> None:
         """hw.mem: RAM by part and the active engine's disk use (collect.memory), read in a thread."""
         p = self.cfg.profiles.get(self.state.read().profile or "")
+        unit, start_facts, kv_bytes = p.unit if p else None, self.mem_start_facts, None
+        if p and p.external:
+            rt = self.manager.runtime
+            if rt is None or rt.profile != p.name:
+                p = unit = None
+            else:
+                unit = rt.scope
+                start_facts = lambda _unit: self.container_start_facts(p.container_name, rt.started_at)  # noqa: E731
+                pool = self.kv_poller.latest
+                kv_bytes = pool.allocated_bytes if pool and pool.container_id == rt.container_id else None
         facts = self.ingest.engine_facts(p.container_name) if p else {}
         # Once per dashboard run even with complete-looking sizes: a newer parser can read more from the same
         # start lines (the BF16 PLE line). seed_sizes only fills gaps.
-        first = p is not None and p.name not in self._mem_seeded
+        first = p is not None and unit not in self._mem_seeded
         missing = "weights_bytes" not in facts or "stage_bytes" not in facts
-        if p and (first or missing and now - self._mem_seeded.get(p.name, -1e9) >= MEM_SEED_EVERY_S):
-            self._mem_seeded[p.name] = now
+        if p and (first or missing and now - self._mem_seeded.get(unit, -1e9) >= MEM_SEED_EVERY_S):
+            self._mem_seeded[unit] = now
             try:
-                seed = await asyncio.to_thread(self.mem_start_facts, p.unit)
+                seed = await asyncio.to_thread(start_facts, unit)
             except Exception as e:
                 print(f"kiln-dash: engine start sizes not read: {type(e).__name__}: {e}", flush=True)
                 seed = {}
@@ -690,8 +701,8 @@ class Dash:
                 self.ingest.seed_sizes(p.container_name, seed)
                 facts = self.ingest.engine_facts(p.container_name)
         try:
-            m = await asyncio.to_thread(self.mem_sampler.sample, p.unit if p else None, facts,
-                                        self.hw.get("gtt_used_bytes"), p.slots if p else None)
+            m = await asyncio.to_thread(self.mem_sampler.sample, unit, facts, self.hw.get("gtt_used_bytes"),
+                                        p.slots if p else None, **({"kv_pool_bytes": kv_bytes} if self.kv_poller else {}))
         except Exception as e:  # a reading must never stop the live feed
             print(f"kiln-dash: memory sample failed: {type(e).__name__}: {e}", flush=True)
             m = None

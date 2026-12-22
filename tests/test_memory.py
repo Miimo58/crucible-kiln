@@ -269,3 +269,73 @@ def test_start_facts_reads_the_running_units_start_lines_back():
     assert "--since=@1768485600" in run.calls[1]
     assert mem.start_facts(UNIT, run=FakeRun(since="@0")) == {}  # not running
     assert mem.start_facts(UNIT, run=FakeRun(since="")) == {}
+
+
+# -- an external engine (engines/external.py) ------------------------------------------------------
+SCOPE = "libpod-" + "a" * 64 + ".scope"
+
+
+def test_external_memory_uses_container_scope(tmp_path):
+    # Podman puts the container in its own scope, in another slice than kiln-dash.
+    proc, cg = tmp_path / "proc", tmp_path / "cg"
+    path = f"user.slice/user-1000.slice/user@1000.service/user.slice/{SCOPE}/container"
+    (cg / path).mkdir(parents=True)
+    (cg / path / "cgroup.procs").write_text("42\n")
+    (proc / "self").mkdir(parents=True)
+    (proc / "self/cgroup").write_text("0::/user.slice/user-1000.slice/user@1000.service/app.slice/kiln-dash.service\n")
+    (proc / "42").mkdir()
+    (proc / "42/cgroup").write_text(f"0::/{path}\n")
+    assert mem.EngineProbe(proc=proc, cgroup_root=cg).pids(SCOPE) == [42]
+
+
+def test_kv_pool_bytes_fill_kv_band_without_weights():
+    b = mem.gpu_parts(int(70e9), {"cache_bytes": 12_680_789_160}, 4, kv_pool_bytes=10_544_742_400)
+    assert b["kv"] == 10_544_742_400 and b["weights"] == 0
+    assert b["cache"] == 0  # the engine's figure counts the pool's cached pages too
+    assert sum(b.values()) == 70e9
+    small = mem.gpu_parts(int(5e9), {}, 4, kv_pool_bytes=10_544_742_400)  # GTT read while the engine unloads
+    assert small["kv"] == 5e9 and sum(small.values()) == 5e9
+
+
+def test_unknown_sizes_stay_in_gpu_other():
+    b = mem.gpu_parts(int(70e9), {}, 4, kv_pool_bytes=10_544_742_400)
+    assert b["gpu_other"] == 70e9 - 10_544_742_400  # weights included: the engine did not print them
+    assert all(v == 0 for k, v in b.items() if k not in ("kv", "gpu_other"))
+    r = mem.ram_bands(mem.parse_meminfo(MEMINFO), GTT, {}, 4, kv_pool_bytes=10_544_742_400)
+    assert sum(r[k] for k in mem.RAM_BANDS) == r["total"]
+
+
+def test_kv_bytes_are_not_counted_twice():
+    facts = {**T32, "slot_fixed_bytes": 151_770_112}
+    b = mem.gpu_parts(GTT, facts, 4, kv_pool_bytes=int(5e9))
+    assert b["kv"] == 5e9 and b["kv_state"] == 0  # not the slots' logical KV beside the pool
+    assert b["recurrent"] == 4 * 151_770_112  # each slot still has its own fixed state
+    assert b["weights"] == T32["weights_bytes"] and sum(b.values()) == GTT
+    unsplit = mem.gpu_parts(GTT, T32, 4, kv_pool_bytes=int(5e9))
+    assert unsplit["kv"] == 5e9 and unsplit["kv_state"] == unsplit["recurrent"] == 0
+    # The pinned pool is memory of its own; cache_bytes also counts the pool's cached pages.
+    assert b["cache"] == T32["cache_pinned_bytes"] and b["cache_free"] == 0
+    unpinned = mem.gpu_parts(GTT, {k: v for k, v in T32.items() if k != "cache_pinned_bytes"}, 4, kv_pool_bytes=int(5e9))
+    assert unpinned["cache"] == 0
+
+
+def test_start_facts_are_read_by_container_name():
+    run = FakeRun(lines="PLE table on host: 39040187392 bytes not resident, 1 segment(s)\n"
+                        "weight payload 1 bytes, arena reserved 69428838400 bytes, staging peak 1\n")
+    facts = mem.container_start_facts("crucible-flash-next", 1768485600.7, run=run)
+    assert facts == {"ple_bytes": 39040187392, "weights_bytes": 69428838400}
+    (call,) = run.calls  # no systemctl
+    assert call[0] == "journalctl" and "CONTAINER_NAME=crucible-flash-next" in call and "--since=@1768485600" in call
+    assert "-u" not in call
+
+
+def test_ple_file_is_resolved_through_process_root(tmp_path):
+    proc, cg, _, _ = fake_host(tmp_path)
+    inside = "/models/pack/ngram_embedding.safetensors"  # the container's path: the host has no such file
+    table = proc / "11" / "root" / inside.lstrip("/")
+    table.parent.mkdir(parents=True)
+    table.write_bytes(b"p" * 4096 * 3)
+    (proc / "11" / "maps").write_text(f"7f0000000000-7f0000003000 r--s 00000000 103:02 5 {inside}\n")
+    asked = []
+    d = mem.EngineProbe(proc=proc, cgroup_root=cg, cache_bytes=lambda p: asked.append(p) or 4096).disk(UNIT, 4096 * 3)
+    assert d["ple_file"] == 4096 * 3 and d["ple_ram"] == 4096 and asked == [table]

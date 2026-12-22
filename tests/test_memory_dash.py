@@ -11,10 +11,11 @@ RAM = {"weights": 69e9, "cache": 7e9, "gpu_other": 39e9, "ple_ram": 2e9, "file_c
 
 class FakeSampler:
     def __init__(self):
-        self.calls = []
+        self.calls, self.kv = [], []
 
-    def sample(self, unit, facts, gtt, slots=None):
+    def sample(self, unit, facts, gtt, slots=None, kv_pool_bytes=None):
         self.calls.append((unit, facts, gtt))
+        self.kv.append(kv_pool_bytes)
         return {"ram": RAM, "disk": {"ple_file": 39e9, "states": 60e9, "states_cap": 150 * 2 ** 30},
                 "read_bps": 1000, "write_bps": 0}
 
@@ -63,3 +64,30 @@ async def test_a_new_dashboard_fills_a_size_that_an_older_parser_missed(make_cfg
     await d.sample_mem(NOW + 10)
     assert looked == ["kiln-crucible-flashnext.service"]
     assert sampler.calls[-1][1] == {"weights_bytes": 69, "stage_bytes": 2 ** 20, "ple_bytes": 102e9}
+
+
+async def test_an_external_engine_is_sampled_by_its_container(make_cfg):
+    from kiln.engines.external import ExternalRuntime
+    from tests.test_external import ID_A, ID_B, PROFILES, FakePodman
+    from tests.test_kv_pool import snap
+    sampler, looked = FakeSampler(), []
+    d = Dash(make_cfg(profiles=PROFILES), clock=lambda: NOW, sensors=FakeSensors(), sources=False, mem_sampler=sampler,
+             unit_runner=FakePodman())
+    d.container_start_facts = lambda name, since: looked.append((name, since)) or {"ple_bytes": 39e9}
+    d.state.set("flash-next", READY, now=NOW - 100)
+    d.hw = {"ts": NOW, "gtt_used_bytes": 88e9}
+    rt = d.manager.runtime = ExternalRuntime("flash-next", ID_A, 8181, NOW - 200)
+    await d.sample_mem(NOW)
+    assert sampler.calls == [(f"libpod-{ID_A}.scope", {"ple_bytes": 39e9}, 88e9)] and sampler.kv == [None]
+    d.kv_poller.apply(snap(NOW - 1, allocated=5_000_000), rt)
+    await d.sample_mem(NOW + 10)
+    assert sampler.kv[-1] == 5_000_000
+    d.manager.runtime = ExternalRuntime("flash-next", ID_B, 8181, NOW - 5)  # another container: its own start lines
+    await d.sample_mem(NOW + 20)
+    assert looked == [("crucible-flash-next", NOW - 200), ("crucible-flash-next", NOW - 5)]
+    assert sampler.kv[-1] is None  # the pool figure was the old container's
+    d.manager.runtime = None
+    await d.sample_mem(NOW + 30)
+    assert sampler.calls[-1][0] is None
+    d.reader.close()
+    d.conn.close()

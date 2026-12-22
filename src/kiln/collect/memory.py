@@ -73,11 +73,22 @@ def start_facts(unit: str, run=subprocess.run) -> dict:
                      unit], capture_output=True, text=True, timeout=10).stdout.strip().lstrip("@")
         if not since.isdigit() or int(since) == 0:
             return {}
-        out = run(["journalctl", "--user", "-u", unit, f"--since=@{since}", "-o", "cat", "--no-pager",
-                   "-g", START_GREP],
-                  capture_output=True, text=True, timeout=20).stdout
+        return _facts_in_journal(["-u", unit], int(since), run)
     except (OSError, subprocess.SubprocessError):
         return {}
+
+
+def container_start_facts(name: str, started_at: float, run=subprocess.run) -> dict:
+    """start_facts for a container that something else started: it has no unit of Kiln's to ask."""
+    try:
+        return _facts_in_journal([f"CONTAINER_NAME={name}"], int(started_at), run)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+
+
+def _facts_in_journal(match: list[str], since: int, run) -> dict:
+    out = run(["journalctl", "--user", *match, f"--since=@{since}", "-o", "cat", "--no-pager", "-g", START_GREP],
+              capture_output=True, text=True, timeout=20).stdout
     facts: dict = {}
     for line in out.splitlines():
         facts.update(engine_facts(line.strip()) or {})
@@ -95,26 +106,33 @@ def parse_meminfo(text: str) -> dict[str, int]:
     return out
 
 
-def gpu_parts(gpu: int, facts: dict, slots: int | None) -> dict[str, int]:
+def gpu_parts(gpu: int, facts: dict, slots: int | None, kv_pool_bytes: int | None = None) -> dict[str, int]:
     """GTT split by the sizes the engine printed, in GPU_BANDS order; gpu_other takes what is left.
 
     Each part takes at most what is left of GTT, so a stale figure can never make the parts exceed it.
-    Without the weight arena (another engine, or none running) GTT stays whole.
+    Without the weight arena (another engine, or none running) GTT stays whole, except for the KV pool.
+
+    kv_pool_bytes: the pool that Crucible's kv-pool page reports (collect/kv_pool.py). It holds the KV of all
+    slots, so the size of a slot's whole context is not counted beside it. The engine's cache_bytes counts the
+    pool's cached pages too, so with a pool only the pinned memory is the conversation cache.
     """
     out = dict.fromkeys(GPU_BANDS, 0)
     weights = facts.get("weights_bytes")
     if not weights or weights > gpu:
-        out["gpu_other"] = gpu
+        out["kv"] = min(kv_pool_bytes or 0, gpu)
+        out["gpu_other"] = gpu - out["kv"]
         return out
     pinned, in_use = facts.get("cache_pinned_bytes"), facts.get("cache_bytes") or 0
     pool = pinned if pinned is not None else in_use  # the pinned pool holds the cache's entries
     slot, fixed = facts.get("slot_state_bytes") or 0, facts.get("slot_fixed_bytes") or 0
     split = 0 < fixed <= slot
+    if kv_pool_bytes is not None:
+        in_use = pool = pinned or 0
     wanted = {
         "weights": weights,
-        "kv": (slot - fixed) * (slots or 0) if split else 0,
+        "kv": kv_pool_bytes if kv_pool_bytes is not None else (slot - fixed) * (slots or 0) if split else 0,
         "recurrent": fixed * (slots or 0) if split else 0,
-        "kv_state": 0 if split else slot * (slots or 0),
+        "kv_state": 0 if split or kv_pool_bytes is not None else slot * (slots or 0),
         "cache": min(in_use, pool),
         "cache_free": max(0, pool - in_use),
         "checkpoints": (facts.get("checkpoint_bytes") or 0) + (facts.get("cut_bytes") or 0),
@@ -130,7 +148,7 @@ def gpu_parts(gpu: int, facts: dict, slots: int | None) -> dict[str, int]:
 
 
 def ram_bands(mi: dict[str, int], gtt_used: float | None, facts: dict | None = None, slots: int | None = None,
-              ple_ram: int | None = None) -> dict[str, int] | None:
+              ple_ram: int | None = None, kv_pool_bytes: int | None = None) -> dict[str, int] | None:
     """RAM by part, in bytes; the parts add up to MemTotal. None without GTT or the meminfo fields it needs.
 
     GTT pages are in none of meminfo's other fields, so the kernel's own share is what is left after
@@ -146,7 +164,7 @@ def ram_bands(mi: dict[str, int], gtt_used: float | None, facts: dict | None = N
     gpu = min(max(0, int(gtt_used)), max(0, total - host_side))
     file_all = mi["Cached"] + mi.get("Buffers", 0) - mi.get("Shmem", 0)
     ple = min(max(0, ple_ram or 0), max(0, file_all))
-    return {**gpu_parts(gpu, facts or {}, slots), "ple_ram": ple, "file_cache": max(0, file_all - ple),
+    return {**gpu_parts(gpu, facts or {}, slots, kv_pool_bytes), "ple_ram": ple, "file_cache": max(0, file_all - ple),
             "programs": mi["AnonPages"] + mi.get("Shmem", 0), "kernel": max(0, total - host_side - gpu),
             "free": free, "total": total}
 
@@ -281,6 +299,8 @@ class EngineProbe:
         # The smallest file mapped as far as the table's size: the table, not a larger weights file.
         fits = [(n, p) for p, n in mapped.items() if n >= min_bytes]
         found = min(fits)[1] if fits else None
+        if found and (inside := self.proc / str(pid) / "root" / found.lstrip("/")).exists():
+            found = str(inside)  # a container's own path: the host reaches the file through the process
         if found:  # not found is not kept: a starting engine maps its table a few seconds in
             self._ple[pid] = found
         return found
@@ -358,7 +378,8 @@ class MemorySampler:
         self.proc = proc
         self.probe = probe or EngineProbe(proc=proc)
 
-    def sample(self, unit: str | None, facts: dict, gtt_used: float | None, slots: int | None = None) -> dict | None:
+    def sample(self, unit: str | None, facts: dict, gtt_used: float | None, slots: int | None = None,
+               kv_pool_bytes: int | None = None) -> dict | None:
         try:
             mi = parse_meminfo((self.proc / "meminfo").read_text())
         except OSError:
@@ -366,7 +387,8 @@ class MemorySampler:
         disk = self.probe.disk(unit, facts.get("ple_bytes")) if unit else {}
         # The engine's own figures count only while its processes run: a stopped engine left them behind.
         running = disk.get("running", False)
-        bands = ram_bands(mi, gtt_used, facts if running else None, slots, disk.get("ple_ram"))
+        bands = ram_bands(mi, gtt_used, facts if running else None, slots, disk.get("ple_ram"),
+                          kv_pool_bytes if running else None)
         if bands is None:
             return None
         return {"ram": bands, "disk": {k: disk[k] for k in ("ple_file", "states", "states_cap") if k in disk},
