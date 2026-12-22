@@ -36,6 +36,12 @@ export function engineItem(engine) {
   return { text: engine.state, tone };
 }
 
+// "unused": the engine is external and no gateway is installed, which is no fault.
+export function gatewayItem(gw) {
+  if (gw === 'unused') return { text: 'not used', tone: null };
+  return { text: gw || null, tone: gw === 'up' ? 'ok' : gw ? 'bad' : null };
+}
+
 export default {
   id: 'health',
   label: 'Health',
@@ -67,9 +73,9 @@ export default {
       setAttr(rate.value, 'title', approx ? lv.decode_note || 'Estimated' : null);
 
       const hl = tick && tick.health;
-      const gw = hl ? hl.gateway : null;
-      setText(gateway.value, gw || f.DASH);
-      setAttr(gateway.el, 'data-tone', gw === 'up' ? 'ok' : gw ? 'bad' : null);
+      const gw = gatewayItem(hl ? hl.gateway : null);
+      setText(gateway.value, gw.text || f.DASH);
+      setAttr(gateway.el, 'data-tone', gw.tone);
       const eng = engineItem(store.get().engine);
       engine.el.hidden = !eng;
       setText(engine.value, eng ? eng.text : '');

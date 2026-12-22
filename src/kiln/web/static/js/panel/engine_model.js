@@ -117,6 +117,8 @@ function fleetFacts(fleet) {
 
 function stoppedView({ engine, profiles, fleet, now }) {
   const sched = engine.schedule;
+  // An external engine is never Kiln's to start, so "blocked" is no news there.
+  const blocked = engine.external ? null : engine.blocked;
   const facts = sched ? fleetFacts(fleet) : [];  // no [schedule]: no fleet, so no lease or queue to show
   if (sched && sched.in_day === false) {
     const day = sched.day_profile ? names(engine, profiles, sched.day_profile).short : 'The day engine';
@@ -130,8 +132,8 @@ function stoppedView({ engine, profiles, fleet, now }) {
     state: { word: 'STOPPED', name: 'no engine runs', sub: `since ${sinceText(engine.since, now)}`,  // the kicker beside it says "By day"
       tone: 'maint' },
     mid: { kicker: sched ? 'By day, no engine' : 'No engine', meta: '',
-      title: engine.blocked ? 'An engine cannot start now' : 'No engine runs',
-      note: engine.blocked || engine.detail || '', facts, steps: [] },
+      title: blocked ? 'An engine cannot start now' : 'No engine runs',
+      note: blocked || engine.detail || '', facts, steps: [] },
   };
 }
 

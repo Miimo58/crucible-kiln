@@ -35,6 +35,9 @@ and an engine switch. The file is also in this repo: [docs/media/kiln-film.mp4](
   in the page cache, and the saved conversation states on disk.
 - **Engine switching.** Switch between packs (for example 4.05 and 3.05 bpw) from the dashboard or with
   `kiln switch`. Requests that arrive during a switch wait for the new engine. They do not fail.
+- **Engines that something else starts.** Kiln can also only watch a Crucible container that LlamaStash or
+  Podman starts and stops. It then reads the journal, the engine's `kv-pool` page and `podman inspect`, and
+  needs no gateway ([setup](docs/QUICKSTART.md#option-watch-an-engine-that-something-else-starts)).
 - **History and usage.** A chart of tokens per second, for 15 minutes to 30 days. Each request with its
   tokens, time to first token and rate. The usage of each client device, and an optional price for
   comparison with a paid API.
@@ -241,6 +244,9 @@ list (off by default).
 - The memory map shows only the sizes that Crucible prints. About 5 GB of GPU memory stays "Unitemized".
 - The prices are a comparison, not a bill.
 - This release is tested only with the Crucible server. Other engines need their own log parser.
+
+- With an external engine, every client shows as this machine, and a request shorter than a second may show
+  only in the history.
 
 ## Documentation
 

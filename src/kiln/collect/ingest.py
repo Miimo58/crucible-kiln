@@ -592,7 +592,9 @@ class Ingestor:
     # -- settling -----------------------------------------------------------
     def settle(self, now: float | None = None) -> list[tuple]:
         now = self.clock() if now is None else now
-        horizon = min(now, self.watermarks["journal"], self.watermarks["gateway"]) - SETTLE_S
+        horizon = min(now, self.watermarks["journal"], self.watermarks["gateway"])
+        if not self.cfg.external:  # an external engine's line has no gateway record to wait for
+            horizon -= SETTLE_S
         notes = []
         self.conn.execute("DELETE FROM prefill_chunks WHERE ts < ?", (now - CHUNK_KEEP_S,))
         for r in self.conn.execute("SELECT id FROM requests WHERE source = 'gateway' AND series_done = 0"

@@ -192,6 +192,9 @@ export function noteOf(live) {
 // GPU use above this with no gateway streams means traffic that bypassed the gateway.
 const DIRECT_BUSY_PCT = 50;
 
+// Every request of an external engine is "direct": there is no gateway to bypass.
+const noGateway = (tick) => Boolean(tick && tick.health && tick.health.gateway === 'unused');
+
 export function stateLine(live, tick) {
   const dec = live.streams.filter((s) => s.phase === 'decode').length;
   const queued = live.streams.filter((s) => s.queued).length;  // past the slots: in the engine's queue
@@ -199,7 +202,9 @@ export function stateLine(live, tick) {
   if (!live.streams.length) {
     const busy = tick && tick.hw && tick.hw.gpu_busy_pct >= DIRECT_BUSY_PCT;
     const serving = tick && tick.engine && tick.engine.state === 'ready';
-    if (busy) return `GPU ${Math.round(tick.hw.gpu_busy_pct)}% busy outside the gateway (an eval?). Counted as each request ends.`;
+    const pct = busy ? Math.round(tick.hw.gpu_busy_pct) : 0;
+    if (busy && noGateway(tick)) return `GPU ${pct}% busy, with no request that Kiln can see.`;
+    if (busy) return `GPU ${pct}% busy outside the gateway (an eval?). Counted as each request ends.`;
     return serving ? 'Idle. Nothing is streaming.' : 'Idle. No engine is serving.';
   }
   const parts = [];
@@ -433,7 +438,7 @@ function lastBlock() {
       ? `${f.int(last.prompt)} prompt (${f.int(last.cached)} cached) · ${f.int(last.completion)} output`
       : 'No request has finished yet.');
     const info = last ? f.finishInfo(last) : null;
-    setText(finish, info ? `Finished: ${info.text}${last.source === 'direct' ? ' · direct (bypassed the gateway)' : ''}` : '');
+    setText(finish, info ? `Finished: ${info.text}${last.source === 'direct' && !noGateway(store.get().tick) ? ' · direct (bypassed the gateway)' : ''}` : '');
     setAttr(finish, 'title', info ? info.title : null);
     finish.dataset.kind = info && info.bad ? 'bad' : '';
     age(now);

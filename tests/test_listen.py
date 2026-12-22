@@ -4,6 +4,7 @@ On a client, systemd-resolved answers strix.local with only its IPv6 addresses f
 time the mDNS cache entry expires (every 120 s). A gateway bound to 0.0.0.0 refused those
 connections, and the client showed a connection error.
 """
+import asyncio
 import json
 import socket
 
@@ -201,3 +202,33 @@ def test_cli_probes_the_dashboard_on_loopback(make_cfg, monkeypatch, listen, tar
     monkeypatch.setattr(socket, "create_connection", fake_connect)
     assert cli._dash_answers(cfg) is False
     assert seen == [target]
+
+
+async def test_dashboard_binds_only_configured_ip(make_cfg, monkeypatch, capsys):
+    from kiln.dash import app as dash_app
+    from tests.test_external import PROFILES
+    port, sockets = _free_port_v4(), []
+
+    class Quiet(dash_app.Dash):
+        def __init__(self, cfg):
+            super().__init__(cfg, sources=False, tailscale=None)
+
+    class Site(dash_app.web.TCPSite):
+        async def start(self):
+            await super().start()
+            sockets.extend(s.getsockname() for s in self._server.sockets)
+    monkeypatch.setattr(dash_app, "Dash", Quiet)
+    monkeypatch.setattr(dash_app.web, "TCPSite", Site)
+    task = asyncio.create_task(dash_app.serve(make_cfg(profiles=PROFILES, **{"dash.listen": f"127.0.0.1:{port}"})))
+    try:
+        for _ in range(200):
+            if sockets:
+                break
+            await asyncio.sleep(0.02)
+        assert sockets == [("127.0.0.1", port)]
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"http://127.0.0.1:{port}/") as r:
+                assert r.status == 200
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

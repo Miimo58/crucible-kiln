@@ -98,6 +98,9 @@ class ExternalManager:
         self.cfg, self.state, self.on_event = cfg, state, on_event
         self.run, self.health, self.clock = runner, health, clock
         self.runtime: ExternalRuntime | None = None
+        # Whether the container answered another read of Kiln's just now (collect/kv_pool.py). It spares the
+        # /health request, for which Crucible writes an access line to the journal.
+        self.alive: Callable[[ExternalRuntime], bool] = lambda rt: False
         self._silent = 0  # checks in a row that a ready engine missed
         self._said: str | None = None  # the podman failure already logged
 
@@ -109,7 +112,7 @@ class ExternalManager:
             try:
                 rt = parse_inspect(p, *await self.run("podman", "inspect", "--type", "container", p.container_name,
                                                       timeout=INSPECT_TIMEOUT_S))
-            except InspectError as e:
+            except (InspectError, OSError) as e:  # OSError: podman is not installed
                 error = str(e)
                 continue
             if rt:
@@ -133,7 +136,7 @@ class ExternalManager:
         # Usually one container; with two, the one that answers.
         rt, ok = found[0], False
         for candidate in found:
-            if await self.health(candidate.port):
+            if self.alive(candidate) or await self.health(candidate.port):
                 rt, ok = candidate, True
                 break
         self.runtime = rt

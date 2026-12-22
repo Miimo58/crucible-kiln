@@ -259,6 +259,8 @@ class Dash:
                 self.live.engine_counted(name)
             self.kv_poller = KvPoolPoller(self._ready_runtime, lambda: self.manager.runtime, self.live,
                                           self._external_stream, clock)
+            if isinstance(self.manager, ExternalManager):
+                self.manager.alive = self.kv_poller.alive
         self.kv_pool: dict[str, dict] = {}
         self.last = queries.last_request(self.conn, cfg.host)
         self.browsers: dict[web.WebSocketResponse, asyncio.Queue] = {}  # browser -> its send queue
@@ -622,7 +624,8 @@ class Dash:
         return {"v": SCHEMA_VERSION, "type": "tick", "ts": now, "live": live,
                 "second": seconds[-1] if seconds else None, "seconds": seconds,
                 "last": self.last, "engine": self.engine_view(), "hw": self.hw, "today": today,
-                "health": {"gateway": "up" if self.feed.connected else "down", "dash_started": self.started,
+                "health": {"gateway": "unused" if self.cfg.external else "up" if self.feed.connected else "down",
+                           "dash_started": self.started,
                            "parse_errors_24h": parse_errors[0], "parse_error_last_ts": parse_errors[1],
                            "journal": "following" if self.journal.running
                            else "restarting", "last_request_ts": (self.last or {}).get("ts")},

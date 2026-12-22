@@ -245,3 +245,66 @@ def test_check_fails_a_pack_without_config_json(tmp_path, capsys):
     good = tmp_path / "good"
     good.mkdir()
     assert cli.main(["--config", str(write_config(good)), "check"]) == 0
+
+
+# -- external engines -------------------------------------------------------------------------------
+
+def external_config(tmp_path):
+    path = tmp_path / "kiln.toml"
+    path.write_text(f"""host = "evo"
+[gateway]
+state_file = "{tmp_path / 'active.json'}"
+data_dir = "{tmp_path / 'gw'}"
+[dash]
+listen = "127.0.0.1:17000"
+db = "{tmp_path / 'kiln.db'}"
+[profiles.nemochonk]
+engine = "crucible"
+model = "m"
+context = 4096
+[profiles.nemochonk.external]
+container_name = "crucible-nemochonk"
+""")
+    return path
+
+
+INSPECT = json.dumps([{"Id": "a" * 64, "State": {"Running": True, "StartedAt": "2026-12-21T09:50:26+01:00"},
+                       "Args": ["serve", "--port", "8181"]}], indent=1)
+
+
+def run_external(tmp_path, inspect, healthy=True, lines=(0, json.dumps({"MESSAGE": "crucible_turn {}"}))):
+    calls = []
+
+    def run(cmd):
+        calls.append(cmd)
+        text = " ".join(cmd)
+        if cmd[0] == "podman":
+            return inspect
+        if "CONTAINER_NAME=crucible-nemochonk" in text:
+            return lines
+        return (0, "running\n") if "is-system-running" in text else (0, '{"MESSAGE": "x"}')
+    out = []
+    code = doctor.main(str(external_config(tmp_path)), print_=out.append, run=run, sys_root=tmp_path, release="6.12.1",
+                       free=lambda h, p: True, healthy=lambda port: healthy and port == 8181, version=(3, 12, 1))
+    return code, out, calls
+
+
+def test_external_doctor_needs_no_kiln_unit(tmp_path):
+    code, out, calls = run_external(tmp_path, (0, INSPECT))
+    assert code == 0, out
+    assert not [c for c in calls if any(str(a).startswith("kiln-") for a in c)]
+    text = "\n".join(out)
+    assert "PASS  podman" in text and "PASS  engine nemochonk" in text and "PASS  engine log nemochonk" in text
+    assert "gateway port" not in text and "kiln switch" not in text
+    code, out, _ = run_external(tmp_path, (0, INSPECT), healthy=False)
+    assert code == 0 and any(x.startswith("WARN  engine nemochonk") for x in out)  # it may still load its weights
+    code, out, _ = run_external(tmp_path, (0, INSPECT), lines=(1, ""))
+    assert code == 0 and any(x.startswith("WARN  engine log nemochonk") for x in out)
+
+
+def test_external_doctor_warns_when_container_is_absent(tmp_path):
+    code, out, _ = run_external(tmp_path, (125, 'Error: no such container "crucible-nemochonk"'))
+    assert code == 0 and any(x.startswith("WARN  engine nemochonk") and "crucible-nemochonk" in x for x in out)
+    assert any(x.startswith("PASS  podman") for x in out)
+    code, out, _ = run_external(tmp_path, (127, "[Errno 2] No such file or directory: 'podman'"))
+    assert code == 1 and any(x.startswith("FAIL  podman") for x in out)

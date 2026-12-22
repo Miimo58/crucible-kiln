@@ -33,6 +33,7 @@ POLL_S = 1.0
 TIMEOUT_S = 2.0
 KEEP = 4096  # finished request numbers kept: a late snapshot or line names a recent one
 KEEP_REPORTS = 64  # requests whose progress lines wait for a snapshot that shows them
+ALIVE_S = 10.0  # an answer this recent shows that the engine runs
 MIN_SPAN_S = 0.05  # a shorter interval gives no rate
 REQ_ID = re.compile(r"req-([0-9]{1,18})")
 
@@ -87,6 +88,7 @@ class KvPoolPoller:
         self.ready, self.runtime, self.live, self.describe, self.clock = ready, runtime, live, describe, clock
         self.poll_s, self.timeout_s = POLL_S, TIMEOUT_S
         self.latest: PoolFigures | None = None
+        self._answer: tuple[ExternalRuntime, float] | None = None  # the last container that answered, and when
         self._container: str | None = None
         self._at: float | None = None  # the last snapshot's own time; None: none read since the engine was ready
         self._running: dict[int, _Request] = {}
@@ -106,6 +108,7 @@ class KvPoolPoller:
                     ok, snapshot = await self._read(session, rt.port)
                     # The engine can stop, or another container start, while the read waits.
                     if ok and self.ready() == rt:
+                        self.answered(rt)
                         self.apply(snapshot, rt)
                 await asyncio.sleep(max(0.0, self.poll_s - (time.monotonic() - start)))
 
@@ -119,6 +122,12 @@ class KvPoolPoller:
                 return r.status == 200, await r.json() if r.status == 200 else None
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, OSError):
             return False, None
+
+    def answered(self, rt: ExternalRuntime) -> None:
+        self._answer = (rt, self.clock())
+
+    def alive(self, rt: ExternalRuntime) -> bool:
+        return self._answer is not None and self._answer[0] == rt and 0 <= self.clock() - self._answer[1] < ALIVE_S
 
     # -- snapshots -------------------------------------------------------------
     def idle(self) -> None:

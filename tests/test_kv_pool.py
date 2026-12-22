@@ -262,3 +262,11 @@ async def test_the_dashboard_feeds_journal_lines_to_the_live_streams(make_cfg):
     assert d.tick(NOW)["live"]["streams"] == []
     d.reader.close()
     d.conn.close()
+
+
+def test_an_answer_shows_the_engine_is_alive_for_a_while(rig):
+    assert not rig.poller.alive(rig.runtime)
+    rig.poller.answered(rig.runtime)
+    assert rig.poller.alive(rig.runtime) and not rig.poller.alive(ExternalRuntime(P, ID_B, 8181, NOW))
+    rig.t += 11
+    assert not rig.poller.alive(rig.runtime)

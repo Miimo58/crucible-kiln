@@ -9,7 +9,7 @@ import { referenceShort } from '../pricing.js';
 const PAGE = 25;
 const SOURCE_TITLE = {
   gateway: 'Through the Kiln gateway',
-  direct: 'Bypassed the gateway; seen in the engine log only',
+  direct: 'Seen in the engine log only: it did not pass through a Kiln gateway',
   agent: "Served on another host's own engine; reported by its Kiln agent",
 };
 

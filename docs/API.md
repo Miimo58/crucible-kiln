@@ -87,7 +87,9 @@ except for the rack panel's shared screen (`panel` below).
     "state": "ready",              // ready | starting | stopping | stopped | failed
     "since": 1790860000.0, "target": null, "detail": "",
     "kv": {"capacity_positions": 524288, "capacity_bytes": 13958643712,   // capacity_bytes null if unknown
-           "pool_used": 70144, "pool_total": 524288, "pool_ts": 1790869950.2}  // pool_* null if unknown
+           "pool_used": 70144, "pool_total": 524288, "pool_ts": 1790869950.2}, // pool_* null if unknown.
+                                   // External engines: pool_used counts running requests, not cached pages
+    "external": false,             // true: something else starts and stops the engine; Kiln refuses to
     "blocked": null,               // or why a switch would be refused now ("evaluation running (bench-hard)")
     "schedule": {                  // null without [schedule]; {"error": "..."} if it could not be read
       "day": "09:00-18:00", "tz": "UTC",
@@ -134,7 +136,8 @@ except for the rack panel's shared screen (`panel` below).
                                    // from 32 output tokens, prefill from 1,024 new prompt tokens
                                    // (store/speeds.py). TTFT: every request with a first token; avg is the
                                    // plain mean. The decode panel shows the serving profile's
-  "health": {"gateway": "up", "dash_started": 1790860000.0, "parse_errors_24h": 0,
+  "health": {"gateway": "up",      // "up", "down", or "unused" with external engines
+             "dash_started": 1790860000.0, "parse_errors_24h": 0,
              "parse_error_last_ts": null,   // the newest of those parse errors, epoch seconds
              "last_request_ts": 1790869950.2},
   "host": "strix",                  // this Kiln's own host: live, second(s), last, engine, hw, today and
@@ -188,7 +191,8 @@ Everything in `tick`, plus:
                 "starts": [{"id": "...", "t": epoch}, ...]},  // requests that started in it
   "profiles": [{"name": "halogen-flashnext", "label": "...", "engine": "halogen", "model": "...",
                 "context": 262144, "slots": 4, "memory_gib": 94, "active": true,
-                "disabled": null}],   // or why it can't be selected yet; show it, don't offer it
+                "disabled": null,     // or why it can't be selected yet; show it, don't offer it
+                "external": false}],  // true: something else starts and stops it
   "me": {"can_act": true, "identity": "owner-laptop", "sid": 7},  // sid: this socket (panel echo)
   "panel": {"screen": "glance", "seq": 1042, "at": epoch,  // the rack panel's shared screen
             "by": {"source": "idle", "who": null, "sid": null, "req": null},

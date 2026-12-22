@@ -7,6 +7,11 @@ import { windowText, confirmNotes } from '../schedule.js';
 const STATE_TEXT = { ready: 'Ready', starting: 'Starting', stopping: 'Stopping', stopped: 'Stopped', failed: 'Failed' };
 const LOG_LINES = 8;
 
+// An external engine (LlamaStash starts it) can only be watched: the server refuses a switch too.
+export function canSwitch(engine) {
+  return !(engine && engine.external);
+}
+
 export default {
   id: 'engine',
   label: 'Engine',
@@ -21,6 +26,7 @@ export default {
       const now = store.now();
       card.render(engine, now, store.get().profiles);
       kv.render(engine, now);
+      sw.el.hidden = !canSwitch(engine);
       sw.render();
     }
 

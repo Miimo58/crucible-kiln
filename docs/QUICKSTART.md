@@ -246,6 +246,35 @@ The engine card of the dashboard then lists both profiles. A switch stops one en
 only one runs at a time. Requests that arrive during a switch wait (at most 150 s) and then go to the new
 engine. From the shell: `kiln switch crucible-305`.
 
+## Option: watch an engine that something else starts
+
+If LlamaStash, or a script with `podman run`, starts and stops Crucible, Kiln can watch it. Kiln then starts,
+stops and relays nothing. Do not run `kiln init`. Write `~/.config/kiln/kiln.toml` with one profile for each
+container:
+
+```toml
+[profiles.nemochonk]
+label = "NemoChonk Nano (Crucible)"
+engine = "crucible"
+model = "NemoChonk-Nano-Crucible"
+context = 409600
+slots = 4
+memory_gib = 68
+
+[profiles.nemochonk.external]
+container_name = "crucible-nemochonk"
+```
+
+- The container needs a fixed name, a `--port` argument, that port published on 127.0.0.1, and podman's
+  `journald` log driver. Kiln must run as the user that owns the container.
+- Keep `context` and `slots` equal to the engine's `--ctx` and `--streams`.
+- External and managed profiles cannot be in the same file.
+- Install only the `kiln-dash` unit. The gateway is not used.
+- Do not add `PrivateTmp`, `ProtectSystem` or other mount options to the unit: after a boot, the first podman
+  command makes the namespace that all later ones join.
+
+**Check:** `kiln doctor` shows no `FAIL`. A container that does not run is a `WARN`.
+
 ## Option: use Kiln from another machine
 
 The safe way is an SSH tunnel from the other machine. Kiln keeps its default addresses:

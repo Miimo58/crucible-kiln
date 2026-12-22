@@ -181,6 +181,33 @@ def check_engine_lines(unit: str | None, count: int | None, engine: str = "cruci
                   "send one request; if none appear, check that the engine is the public Crucible server")
 
 
+def check_podman(error: str | None) -> Result:
+    """external engines: whether `podman inspect` gives clear answers."""
+    if error is None:
+        return Result("podman", PASS, "podman inspect answers")
+    return Result("podman", FAIL, error, "install podman, and run kiln as the user that owns the engine's container")
+
+
+def check_external(profile: str, container: str, port: int | None, healthy: bool | None) -> Result:
+    """An external engine. An absent container is no failure: its owner starts it on demand."""
+    name = f"engine {profile}"
+    if port is None:
+        return Result(name, WARN, f"container {container} does not run",
+                      "nothing to do if its owner (such as LlamaStash) starts it on demand")
+    if healthy:
+        return Result(name, PASS, f"{container} answers on 127.0.0.1:{port}")
+    return Result(name, WARN, f"{container} runs, and 127.0.0.1:{port}/health does not answer",
+                  f"wait while the model loads; then see `podman logs {container}`")
+
+
+def check_external_lines(profile: str, container: str, count: int) -> Result:
+    name = f"engine log {profile}"
+    if count:
+        return Result(name, PASS, f"crucible_* lines of {container} are in the journal")
+    return Result(name, WARN, f"no crucible_* lines of {container} since it started",
+                  "send one request; if none appear, check that podman's log driver is journald (`podman info`)")
+
+
 def count_engine_lines(journal_json: Iterable[str]) -> int:
     n = 0
     for raw in journal_json:
@@ -234,9 +261,39 @@ def http_answers(port: int, timeout: float = 3.0) -> bool:
         return False
 
 
+def http_healthy(port: int, timeout: float = 3.0) -> bool:
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as r:
+            return r.status == 200
+    except (OSError, ValueError):
+        return False
+
+
+def gather_external(cfg, run: Run, healthy: Callable[[int], bool]) -> list[Result]:
+    """Podman, then each declared container: /health and its engine lines."""
+    from kiln.engines.external import InspectError, parse_inspect
+    out, error = [], None
+    for p in cfg.profiles.values():
+        try:
+            rt = parse_inspect(p, *run(["podman", "inspect", "--type", "container", p.container_name]))
+        except InspectError as e:
+            error = error or str(e)
+            continue
+        out.append(check_external(p.name, p.container_name, rt.port if rt else None, healthy(rt.port) if rt else None))
+        if rt:
+            # Only this container's lines, and only request lines: an engine can log a line for every scrape.
+            code, text = run(["journalctl", "--user", "--no-pager", "--output=json", "-n", "20",
+                              "-g", "^crucible_(turn|prefill|decode) ", f"--since=@{int(rt.started_at)}",
+                              f"CONTAINER_NAME={p.container_name}"])
+            out.append(check_external_lines(p.name, p.container_name,
+                                            count_engine_lines(text.splitlines()) if code == 0 else 0))
+    return [check_podman(error), *out]
+
+
 def gather(config_path: str | None, *, run: Run = run_cmd, sys_root: Path = Path("/sys"),
            release: str | None = None, free: Callable[[str, int], bool] = port_free,
-           answers: Callable[[int], bool] = http_answers, version: tuple[int, ...] = tuple(sys.version_info),
+           answers: Callable[[int], bool] = http_answers, healthy: Callable[[int], bool] = http_healthy, version: tuple[int, ...] = tuple(sys.version_info),
            uid: int | None = None) -> list[Result]:
     import os
     from kiln import config
@@ -264,11 +321,16 @@ def gather(config_path: str | None, *, run: Run = run_cmd, sys_root: Path = Path
         return out
     out.extend(check_packs(cfg))
     reachable = systemd.status != FAIL  # without a user manager, is-active says "not running" for every unit
-    for what, addr, unit in (("gateway", cfg.gateway_listen, "kiln-gateway"), ("dash", cfg.dash_listen, "kiln-dash")):
+    listeners = [("dash", cfg.dash_listen, "kiln-dash")]
+    if not cfg.external:  # the gateway serves only engines that Kiln starts
+        listeners.insert(0, ("gateway", cfg.gateway_listen, "kiln-gateway"))
+    for what, addr, unit in listeners:
         is_free = free(addr[0], addr[1])
         active = (None if not reachable else
                   False if is_free else run(["systemctl", "--user", "is-active", "--quiet", unit])[0] == 0)
         out.append(check_port(what, addr, is_free, active, unit))
+    if cfg.external:
+        return out + gather_external(cfg, run, healthy)
     from kiln.engines.state import StateFile
     st = StateFile(cfg.state_file).read()
     p = cfg.profiles.get(st.profile or "")

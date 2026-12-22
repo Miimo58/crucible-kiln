@@ -571,6 +571,31 @@ estimated.
   again after 5 minutes at the earliest, and a repair that worked is not
   repeated within 60 s (monotonic time, so a clock step does not matter).
 
+### External engines (`engines/external.py`, `collect/kv_pool.py`)
+
+A profile with `[profiles.<name>.external]` names a container that something else starts and stops. A
+configuration holds only managed or only external profiles. Kiln writes no unit, runs no `systemctl`, sends
+no request to generate text, and refuses every switch and stop (409). The gateway is not used
+(`health.gateway` is `unused`), so its feed and files are not read.
+
+- `ExternalManager` has the surface of `Manager`. Every 5 s it runs `podman inspect` on each declared
+  container and reads the id, the start time and `--port` from the arguments. No running container:
+  `stopped`. A container whose `/health` is silent: `starting` (Crucible opens its port once the model is
+  loaded; an engine that was ready gets two missed checks). 200: `ready`. A podman failure keeps the state.
+  Crucible logs each `/health` answer, so while kv-pool answers, `/health` is not asked.
+- `KvPoolPoller` reads `GET /v1/crucible/kv-pool` once a second while the engine is ready, one read at a time,
+  with a 2 s limit, in a task of its own. It turns the list of running requests into the events that a
+  gateway would send. New tokens are spread over the time between two snapshots, and their rate is the
+  stream's rate. A snapshot whose `timestamp_s` did not move is ignored: a busy engine repeats the last one.
+- Journal lines go to a stream by the engine's request number. A stream's id also holds the container's id,
+  and a line older than the container is left out, because numbers restart from 1.
+- A stream ends at its `crucible_turn` line, when it leaves the snapshot, or when the engine stops. If it
+  leaves the snapshot first, its last tokens (under a second's worth) are missing from the 15 minute chart.
+  The history always has the exact count.
+- Tokens from before Kiln looked are not charted: a request that runs at the first snapshot, and one that
+  Crucible resumed after a pause (a new number whose count includes the earlier tokens).
+- Every request is stored as `direct`, from this machine, with no `join_miss` event.
+
 ### Admission hold: a planned switch without 503 (`engines/admission.py`)
 
 While no engine serves, the gateway answers 503 `engine_unavailable`. A coding
@@ -952,6 +977,11 @@ on disk. The reading travels in `tick.hw.mem` and is stored with the other hardw
   `--state-disk-gib` come from the command line. The PLE file is the mapping at least as long as the
   printed PLE size. Its pages in RAM come from `cachestat(2)`, which takes about 0.2 s for the 39 GB
   table, so that part is read every 30 s. Disk rates are the deltas of `/proc/<pid>/io` over the unit.
+- An external engine is read by its container: the scope `libpod-<id>.scope`, and the start lines by
+  `CONTAINER_NAME` since the container started. The KV band is `segments.allocated_bytes` of the kv-pool page,
+  also when the engine prints no weight size; the rest then stays unitemized, weights included. `cache_bytes`
+  counts the pool's cached pages, so beside a pool only `cache_pinned_bytes` makes the cache band. The PLE
+  path in `/proc/<pid>/maps` is the container's, so the file is opened through `/proc/<pid>/root`.
 - A reading that fails is left out, never shown as 0; an exception in the reader is logged and the tick
   goes on.
 

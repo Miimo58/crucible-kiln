@@ -262,3 +262,49 @@ async def test_external_dashboard_runs_no_gateway_loops(make_cfg):
     assert "journal" in d.loops() and "blocked check" in d.loops()
     d.conn.close()
     d.reader.close()
+
+
+async def test_a_machine_without_podman_still_starts(external, capsys):
+    async def missing(*cmd, timeout=60):
+        raise FileNotFoundError(2, "No such file or directory", "podman")
+    m, state, _ = external(missing)
+    await m.reconcile()
+    assert state.read().state == STOPPED and "podman" in capsys.readouterr().out
+
+
+async def test_external_switcher_is_hidden(make_cfg, aiohttp_client):
+    # What the page hides it by (tools/web_tests/external.test.mjs has the page's side).
+    d = Dash(make_cfg(profiles=PROFILES), clock=lambda: NOW, sensors=FakeSensors(), whois=Whois(lookup=_no_lookup),
+             sources=False, unit_runner=FakePodman())
+    client = await aiohttp_client(d.app())
+    for path, key in (("state", "engine"), ("engines", "engine")):
+        assert (await (await client.get(f"/api/v1/{path}")).json())[key]["external"] is True
+
+
+async def test_unused_gateway_is_not_shown_as_down(make_cfg, aiohttp_client):
+    d = Dash(make_cfg(profiles=PROFILES), clock=lambda: NOW, sensors=FakeSensors(), whois=Whois(lookup=_no_lookup),
+             sources=False, unit_runner=FakePodman())
+    client = await aiohttp_client(d.app())
+    assert (await (await client.get("/api/v1/state")).json())["health"]["gateway"] == "unused"
+
+
+async def test_a_ready_engine_that_answers_kv_pool_is_not_asked_for_health(external):
+    # Crucible writes a journal line for each /health answer, and none for a kv-pool answer.
+    asked = []
+    m, state, _ = external(FakePodman(crucible_nemochonk=container()), healthy=lambda port: asked.append(port) or True)
+    await m.reconcile()
+    m.alive = lambda rt: rt.container_id == ID_A
+    await m.watch()
+    assert asked == [8181] and state.read().state == READY
+    m.alive = lambda rt: False
+    await m.watch()
+    assert asked == [8181, 8181]
+
+
+def test_an_external_request_is_in_the_history_as_soon_as_the_journal_is_read(ingest):
+    ing, conn = ingest
+    ing.engine_line("crucible-nemochonk", turn_line(request_id=1), 103.5)
+    ing.watermarks = {"journal": 103.4, "gateway": 1e12}
+    assert ing.settle(110.0) == []
+    ing.watermarks["journal"] = 104.0  # no gateway record can still come
+    assert [n[0] for n in ing.settle(104.5)] == ["request"]
