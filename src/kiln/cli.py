@@ -17,6 +17,10 @@ def _has_agent() -> bool:
 
 
 def _gateway(cfg, _args) -> int:
+    if cfg.external:
+        print("kiln: the gateway serves engines that Kiln starts; the profiles in kiln.toml are external",
+              file=sys.stderr)
+        return 2
     from kiln.gateway.app import serve
     asyncio.run(serve(cfg))
     return 0
@@ -30,6 +34,9 @@ def _dash(cfg, _args) -> int:
 
 def _units(cfg, args) -> int:
     from kiln.engines.manager import render_unit
+    if cfg.external:
+        print("no units: the engines in kiln.toml are external, so Kiln writes no unit for them")
+        return 0
     if args.write:
         from kiln.engines.manager import Manager
         from kiln.engines.state import StateFile
@@ -47,7 +54,8 @@ def _check(cfg, _args) -> int:
     print(f"host {cfg.host}; gateway {cfg.gateway_listen}; dash {cfg.dash_listen}; db {cfg.db_path}")
     for p in cfg.profiles.values():
         kv = f"{p.kv.positions:,} positions" + (f", {p.kv.bytes / 2**30:.1f} GiB" if p.kv.bytes else "")
-        print(f"  {p.name}: {p.engine} serving {p.model} on 127.0.0.1:{p.port}, ctx {p.context:,}, KV {kv}")
+        where = f"in container {p.container_name} (external)" if p.external else f"on 127.0.0.1:{p.port}"
+        print(f"  {p.name}: {p.engine} serving {p.model} {where}, ctx {p.context:,}, KV {kv}")
     for h in cfg.hosts.values():
         print(f"  host {h.name}: {h.engine} serving {h.model} as {h.profile}; pushes from tailnet node {h.node}")
     bad = [r for r in doctor.check_packs(cfg) if r.status == doctor.FAIL]

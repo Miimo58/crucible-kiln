@@ -599,7 +599,9 @@ class Ingestor:
 
     def _make_direct(self, r: sqlite3.Row) -> list[tuple]:
         self.conn.execute("UPDATE requests SET source = 'direct', series_done = 1 WHERE id = ?", (r["id"],))
-        if r["profile"] is not None and r["client_label"] != PROBE_LABEL:
+        prof = self.by_container.get(r["container"])
+        if r["profile"] is not None and r["client_label"] != PROBE_LABEL and not (prof and prof.external):
+            # (An external engine has no gateway in front of it: every request comes this way.)
             # A Kiln engine served a request the gateway didn't record: either someone bypassed the
             # gateway on the host, or the join failed. Keep a trace so a format change can't hide.
             self.conn.execute("INSERT INTO engine_events (ts, host, profile, kind, detail) VALUES (?, ?, ?, ?, ?)",

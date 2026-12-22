@@ -28,6 +28,7 @@ from kiln.collect.ingest import Ingestor
 from kiln.collect.sources import GatewayFeed, GatewayFiles, JournalFollower
 from kiln.config import Config, bind_host, describe_addresses, local_host, url_host
 from kiln.dash.panel_sync import MSG_MAX_BYTES, PanelSync, tick_inputs
+from kiln.engines.external import ExternalManager
 from kiln.engines.manager import Manager, SwitchRefused
 from kiln.engines.state import StateFile
 from kiln.gateway.attribution import Whois, normalize_ip, tailscale_whois
@@ -241,9 +242,14 @@ class Dash:
         self._mem_task: asyncio.Task | None = None
         self.mem_start_facts = start_facts or memory_start_facts
         self._mem_seeded: dict[str, float] = {}  # profile -> when its start lines were last looked for
-        self.manager = manager or Manager(cfg, self.state, on_event=self._engine_event,
-                                          gtt_used=lambda: self.sensors.sample().get("gtt_used_bytes"),
-                                          **({"runner": unit_runner} if unit_runner else {}))
+        runner = {"runner": unit_runner} if unit_runner else {}
+        if manager is not None:
+            self.manager = manager
+        elif cfg.external:  # LlamaStash (or anything else) owns the engines: watch them, act on nothing
+            self.manager = ExternalManager(cfg, self.state, on_event=self._engine_event, clock=clock, **runner)
+        else:
+            self.manager = Manager(cfg, self.state, on_event=self._engine_event,
+                                   gtt_used=lambda: self.sensors.sample().get("gtt_used_bytes"), **runner)
         self.ingest.is_probe = self.manager.is_probe
         self.kv_pool: dict[str, dict] = {}
         self.last = queries.last_request(self.conn, cfg.host)
@@ -316,13 +322,18 @@ class Dash:
         if not self.sources:
             return
         await self.refresh_today()
-        loops = {"journal": self.journal.run, "gateway files": self.files.run, "gateway feed": self.feed.run,
+        self._tasks = [asyncio.create_task(self._supervise(n, f)) for n, f in self.loops().items()]
+
+    def loops(self) -> dict:
+        loops = {"journal": self.journal.run,
                  "tick": self._tick_loop, "today": self._today_loop, "settle": self._settle_loop,
                  "blocked check": self._blocked_loop,
                  "engine cache": self._engine_cache_loop, "colours": self._colour_loop}
+        if not self.cfg.external:  # no gateway stands before an external engine
+            loops |= {"gateway files": self.files.run, "gateway feed": self.feed.run}
         if self.cfg.openrouter_enabled:
             loops["prices"] = self._price_loop
-        self._tasks = [asyncio.create_task(self._supervise(n, f)) for n, f in loops.items()]
+        return loops
 
     async def _supervise(self, name: str, loop) -> None:
         """Keep a background loop alive: an unexpected error is logged and the loop restarted."""
@@ -433,7 +444,9 @@ class Dash:
     async def _settle_loop(self) -> None:
         while True:
             await asyncio.sleep(SETTLE_EVERY_S)
-            self.ingest.watermarks = {"journal": self.journal.watermark, "gateway": self.files.watermark}
+            # Without a gateway there is no record to wait for.
+            gateway = self.clock() if self.cfg.external else self.files.watermark
+            self.ingest.watermarks = {"journal": self.journal.watermark, "gateway": gateway}
             await self._apply(self._tx(self.ingest.settle))
 
     async def _blocked_loop(self) -> None:
@@ -524,7 +537,7 @@ class Dash:
         return {"profile": st.profile, "label": p.label if p else None, "engine": p.engine if p else None,
                 "model": p.model if p else None, "state": st.state, "since": st.since, "target": st.target,
                 "detail": st.detail, "phase": st.phase, "phase_since": st.phase_since, "kv": kv,
-                "blocked": self.blocked, "schedule": self.schedule,
+                "blocked": self.blocked, "schedule": self.schedule, "external": self.cfg.external,
                 "cache": self.engine_cache if self.engine_cache and self.engine_cache["profile"] == st.profile
                 else None}
 
@@ -610,7 +623,7 @@ class Dash:
         active = self.state.read().profile
         return [{"name": p.name, "label": p.label, "engine": p.engine, "model": p.model, "context": p.context,
                  "slots": p.slots, "memory_gib": p.memory_gib, "active": p.name == active,
-                 "disabled": p.disabled}
+                 "disabled": p.disabled, "external": p.external is not None}
                 for p in self.cfg.profiles.values()]
 
     async def broadcast(self, msg: dict) -> None:

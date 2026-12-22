@@ -91,6 +91,12 @@ class KV:
 
 
 @dataclass(frozen=True)
+class ExternalProfile:
+    """An engine that something else starts and stops: Kiln only watches its container (engines/external.py)."""
+    container_name: str
+
+
+@dataclass(frozen=True)
 class Profile:
     name: str
     label: str
@@ -99,7 +105,7 @@ class Profile:
     served_id: str  # id the engine itself uses
     aliases: tuple[str, ...]
     hf_id: str  # Hugging Face repo id, for price lookup
-    port: int  # engine port on 127.0.0.1
+    port: int | None  # engine port on 127.0.0.1; None: read from the external container's arguments
     context: int
     slots: int
     kv: KV
@@ -115,6 +121,7 @@ class Profile:
     default_max_tokens: int | None = None
     # request_compat profiles: "pass" maps clients' thinking controls, "drop" removes them.
     thinking: str = "drop"
+    external: ExternalProfile | None = None
 
     def accepts(self, model: str | None) -> bool:
         return model in (self.model, self.served_id, *self.aliases)
@@ -125,7 +132,7 @@ class Profile:
 
     @property
     def container_name(self) -> str:
-        return f"kiln-{self.name}"
+        return self.external.container_name if self.external else f"kiln-{self.name}"
 
 
 @dataclass(frozen=True)
@@ -221,6 +228,11 @@ class Config:
         return self._device_by_addr.get(addr) if addr else None
 
     @property
+    def external(self) -> bool:
+        """Every engine is started outside Kiln (parse refuses a mix)."""
+        return any(p.external for p in self.profiles.values())
+
+    @property
     def lock_file(self) -> Path:
         return self.state_file.with_name("eval.lock")
 
@@ -242,25 +254,37 @@ def _profile(name: str, d: dict) -> Profile:
         # A new user cannot know the engine's pool size: an engine that gives every slot the whole context
         # reserves slots x context positions, so that is the default. bytes_per_position 0 means unknown.
         kv, slots, context = d.get("kv", {}), int(d.get("slots", 1)), int(d["context"])
+        external = _external(name, d["external"]) if "external" in d else None
+        port = int(d["port"]) if external is None or "port" in d else None
         for key, v, low, high in (("context", context, 1, 2**31 - 1), ("slots", slots, 1, 4096),
-                                  ("port", int(d["port"]), 1, 65535)):
+                                  *([("port", port, 1, 65535)] if port is not None else [])):
             if not low <= v <= high:
                 raise ConfigError(f"profile {name}: {key} must be a whole number from {low} to {high}, got {v}")
         return Profile(
             name=name, label=d.get("label", name), engine=d["engine"], model=d["model"],
             served_id=d.get("served_id", d["model"]), aliases=tuple(d.get("aliases", ())), hf_id=d.get("hf_id", ""),
-            port=int(d["port"]), context=context, slots=slots,
+            port=port, context=context, slots=slots,
             kv=KV(int(kv.get("positions", slots * context)), int(kv.get("bytes_per_position", 0))),
             memory_gib=float(d.get("memory_gib", 0)), container=dict(d.get("container", {})),
             start_timeout_s=float(d.get("start_timeout_s", 900)), native=dict(d.get("native", {})),
             disabled=str(d["disabled"]) if d.get("disabled") else None,
             request_compat=d.get("request_compat"),
             default_max_tokens=int(d["default_max_tokens"]) if d.get("default_max_tokens") else None,
-            thinking=str(d.get("thinking", "drop")))
+            thinking=str(d.get("thinking", "drop")), external=external)
     except KeyError as e:
         raise ConfigError(f"profile {name}: missing {e.args[0]}") from None
     except (ValueError, TypeError) as e:
         raise ConfigError(f"profile {name}: {_bad_number(d) or e}") from None
+
+
+_CONTAINER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")  # podman's own rule for a name
+
+
+def _external(name: str, d) -> ExternalProfile:
+    container = d.get("container_name") if isinstance(d, dict) else None
+    if not isinstance(container, str) or not _CONTAINER.fullmatch(container):
+        raise ConfigError(f"profile {name}: [external] needs container_name, the container's name")
+    return ExternalProfile(container)
 
 
 def _bad_number(d: dict) -> str | None:
@@ -358,8 +382,8 @@ def _check_kind(p: Profile) -> Profile:
         raise ConfigError(f"profile {p.name}: label must be a single line without a trailing backslash")
     _check_unit_values(p, p.container, "container")
     _check_unit_values(p, p.native, "native")
-    if bool(p.container) == bool(p.native):
-        raise ConfigError(f"profile {p.name}: give exactly one of [container] or [native]")
+    if sum(map(bool, (p.container, p.native, p.external))) != 1:
+        raise ConfigError(f"profile {p.name}: give exactly one of [container], [native] or [external]")
     if p.native and "ExecStart" not in p.native:
         raise ConfigError(f"profile {p.name}: [native] needs ExecStart")
     if p.thinking not in ("drop", "pass"):
@@ -483,6 +507,12 @@ def parse(d: dict) -> Config:
     profiles = {n: _check_kind(_profile(n, p)) for n, p in d.get("profiles", {}).items()}
     devices, device_by_addr = _devices(d.get("devices", {}))
     ports = {p.port for p in profiles.values()}
+    external = [p.container_name for p in profiles.values() if p.external]
+    if external and len(external) != len(profiles):
+        raise ConfigError("external and managed profiles cannot be mixed: Kiln either starts every engine or none")
+    for container in external:
+        if external.count(container) > 1:
+            raise ConfigError(f"container {container} belongs to two profiles")
     cfg = Config(
         host=host,
         # Loopback unless the user opts in: the gateway and the dashboard have no login of their own.
