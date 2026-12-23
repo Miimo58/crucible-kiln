@@ -541,7 +541,8 @@ class Dash:
             try:
                 models = await openrouter.fetch_models()
                 priced = [*self.cfg.profiles.values(), *self.cfg.hosts.values()]  # both carry model and hf_id
-                log = self._tx(lambda: openrouter.refresh(self.book, models, priced, self.clock()))
+                log = self._tx(lambda: openrouter.refresh(self.book, models, priced, self.clock(),
+                                                          self.cfg.openrouter_models))
                 for line in log:
                     print(f"kiln-dash: {line}", flush=True)
                 await asyncio.sleep(self.cfg.openrouter_refresh_h * 3600)

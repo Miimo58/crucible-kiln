@@ -49,23 +49,27 @@ async def fetch_models(session: aiohttp.ClientSession | None = None) -> list[dic
             await session.close()
 
 
-def refresh(book, models: list[dict], profiles, now: float) -> list[str]:
-    """Add cards for every profile model whose OpenRouter price changed. Returns log lines."""
-    log, seen = [], set()
+def refresh(book, models: list[dict], profiles, now: float, by_id: dict[str, str] | None = None) -> list[str]:
+    """Add cards for every model whose OpenRouter price changed. Returns log lines.
+
+    by_id ([pricing.openrouter.models]) names a model's entry by its OpenRouter id and wins over the
+    profile's hf_id. Its names need no profile, so requests stored under an old name get a price too."""
+    by_id = by_id or {}
+    wanted = {name: (oid, next((m for m in models if m.get("id") == oid), None)) for name, oid in by_id.items()}
     for p in profiles:
-        if not p.hf_id or p.model in seen:
-            continue
-        seen.add(p.model)
-        entry = select(models, p.hf_id)
+        if p.hf_id and p.model not in wanted:
+            wanted[p.model] = (p.hf_id, select(models, p.hf_id))
+    log = []
+    for model, (want, entry) in wanted.items():
         if entry is None:
-            log.append(f"openrouter: no standard listing for {p.hf_id}")
+            log.append(f"openrouter: no {'entry' if model in by_id else 'standard listing'} for {want}")
             continue
         pr = prices(entry)
         if pr is None:
             log.append(f"openrouter: {entry['id']} has no usable price")
             continue
-        card, created = book.add("openrouter", p.model, entry["id"], *pr, now,
+        card, created = book.add("openrouter", model, entry["id"], *pr, now,
                                  raw={"id": entry["id"], "pricing": entry.get("pricing")})
         if created:
-            log.append(f"openrouter: {p.model} -> {entry['id']} {pr[0]}/{pr[1]}/{pr[2]} per M (card {card.id})")
+            log.append(f"openrouter: {model} -> {entry['id']} {pr[0]}/{pr[1]}/{pr[2]} per M (card {card.id})")
     return log

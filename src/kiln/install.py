@@ -152,6 +152,8 @@ user_unit_dir = {_q(str(dirs.unit_dir))}
 [pricing.openrouter]
 # OpenRouter's list price for the profile's hf_id (needs internet; set false to never fetch).
 enabled = false
+# For a model that hf_id can't match, or an old model name: its OpenRouter id.
+# models = {{ "my-model" = "vendor/model" }}
 
 # --- engine profiles ------------------------------------------------------------
 # One profile per way to run an engine. `kiln switch <profile>` starts it as a user unit.

@@ -1,5 +1,6 @@
 import pytest
 
+from kiln import config
 from kiln.pricing import openrouter
 from kiln.pricing.cards import CARD_AFTER_REQUEST, PriceBook, cost_usd
 from kiln.store.db import connect
@@ -119,6 +120,27 @@ def test_openrouter_refresh_adds_cards_only_on_change(conn, make_cfg):
     log2 = openrouter.refresh(book, MODELS, cfg.profiles.values(), now=2)
     assert len(log1) == 2 and log2 == []
     assert {c.model for c in book.current()} == {"qwen3.8-flash-next", "qwen3.8-27b"}
+
+
+def test_openrouter_models_price_names_that_hf_id_cannot_match(conn, make_cfg):
+    listing = [{"id": "qwen/qwen3.8-flash", "pricing": MODELS[0]["pricing"]}, MODELS[3]]  # no hugging_face_id
+    cfg = make_cfg(**{"pricing.openrouter.models": {
+        "old-name": "qwen/qwen3.8-flash", "qwen3.8-27b": "qwen/qwen3.8-flash", "gone": "x/gone"}})
+    book = PriceBook(conn)
+    add_request(conn, "old", ts=1, model="old-name")
+    book.price_request("old")
+    log = openrouter.refresh(book, listing, cfg.profiles.values(), 5, cfg.openrouter_models)
+    assert "openrouter: no entry for x/gone" in log
+    cards = {c.model: c.provider_model for c in book.current()}
+    assert cards == {"old-name": "qwen/qwen3.8-flash", "qwen3.8-27b": "qwen/qwen3.8-flash"}  # the map wins over hf_id
+    usd = conn.execute("SELECT usd FROM request_costs WHERE request_id='old' AND source='openrouter'").fetchone()[0]
+    assert usd > 0  # a request that came before the card, under a name without a profile
+
+
+def test_openrouter_models_must_be_ids(make_cfg):
+    for bad in ({"m": "no-slash"}, {"m": 1}, ["x/y"]):
+        with pytest.raises(config.ConfigError, match="pricing.openrouter.models"):
+            make_cfg(**{"pricing.openrouter.models": bad})
 
 
 def test_backdate_reference_cli_applies_the_config_prices_from_a_past_time(make_cfg, monkeypatch, capsys):

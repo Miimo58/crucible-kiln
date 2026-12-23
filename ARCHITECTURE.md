@@ -486,7 +486,9 @@ estimated.
   past cards show the current name too) and `openrouter` (the model-level
   list price of the OpenRouter entry whose `hugging_face_id` matches the
   profile's `hf_id`, excluding `:free` and `:batch` variants and ignoring any
-  discount field).
+  discount field). `[pricing.openrouter.models]` maps a model name to an exact
+  OpenRouter id instead. It wins over `hf_id`, and its names need no profile, so
+  it also prices requests stored under an old name.
 - `price_cards(id, source, model, provider_model, input_per_m, cached_per_m,
   output_per_m, effective_from, fetched_at, raw)`. The refresher (daily, and
   on demand) inserts a card only when a price differs from the latest card.

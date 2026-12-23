@@ -201,6 +201,7 @@ class Config:
     reference: Reference | None  # None: no [pricing.reference], so no API-cost figure
     openrouter_enabled: bool
     openrouter_refresh_h: float
+    openrouter_models: dict[str, str]  # model name -> OpenRouter id, for names that hf_id can't match
     container_uid: int
     profiles: dict[str, Profile] = field(default_factory=dict)
     journal_backfill: str = "-30d"  # how far back the first start reads engine logs
@@ -473,6 +474,13 @@ def _bool(v, what: str) -> bool:
     return v
 
 
+def _openrouter_models(v) -> dict[str, str]:
+    if not isinstance(v, dict) or not all(isinstance(i, str) and "/" in i for i in v.values()):
+        raise ConfigError("pricing.openrouter.models must map model names to OpenRouter ids,"
+                          " such as \"my-model\" = \"vendor/model\"")
+    return dict(v)
+
+
 def _count(v, what: str, low: int, high: int) -> int:
     if isinstance(v, bool) or not isinstance(v, int) or not low <= v <= high:
         raise ConfigError(f"{what} must be a whole number from {low} to {high}")
@@ -525,6 +533,7 @@ def parse(d: dict) -> Config:
         allow_nodes=tuple(act.get("allow_nodes", ())), allow_users=tuple(act.get("allow_users", ())),
         reference=reference, openrouter_enabled=bool(orr.get("enabled", True)),
         openrouter_refresh_h=float(orr.get("refresh_hours", 24)),
+        openrouter_models=_openrouter_models(orr.get("models", {})),
         container_uid=int(d.get("container_uid", os.getuid())), profiles=profiles,
         journal_backfill=str(dash.get("journal_backfill", "-30d")),
         max_prefill_tps=float(dash.get("max_prefill_tps", DEFAULT_MAX_PREFILL_TPS)),
