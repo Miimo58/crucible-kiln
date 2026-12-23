@@ -22,7 +22,8 @@ Every method returns notes for the live view: ("request", id),
 ("continuation", profile, engine request number), ("decode_drafts", profile, engine request number, proposed,
 accepted, ts, completion tokens, seconds since the first token), ("kv", profile, used, total, ts),
 ("exactness", profile, completion, events) and, for an external engine, ("turn", profile, engine request number,
-completion, decode seconds, whether the line counts a second job's tokens, ts).
+completion, decode seconds, whether the line counts a second job's tokens, ts) or, when the line has no such
+number, ("finished", profile, prompt, completion, decode seconds, ts).
 """
 from __future__ import annotations
 
@@ -537,10 +538,19 @@ class Ingestor:
             # No gateway tells the live view that the request ended (collect/kv_pool.py).
             notes.append(("turn", prof.name, req, rec.get("completion"), rec.get("decode_s"),
                           "generated_tokens" in rec, ts))
+        elif prof and prof.external and not rec.get("failed"):
+            notes.append(("finished", prof.name, rec.get("prompt"), rec.get("completion"), rec.get("decode_s"), ts))
         if rec.get("failed"):
             if meta["profile"] is None:  # the gateway records failures of its own requests
                 self._insert_engine_row(container, meta, rec, ts, "direct", status=500,
                                         error=rec.get("outcome") or f"status {rec.get('status')}")
+            elif prof and prof.external:  # no gateway: this line is the only trace of it
+                status = str(rec.get("status") or "")
+                code = int(status) if status.isascii() and status.isdecimal() and len(status) == 3 else 500
+                gone = code == 200  # the answer began, then the client left
+                notes.append(("request", self._insert_engine_row(
+                    container, meta, rec, ts, "direct", status=499 if gone else code,
+                    error="client_disconnected" if gone else f"status {code}")))
             return notes
         line_id = self._line_id(container, ts)
         if self.conn.execute("SELECT 1 FROM requests WHERE engine_line_id = ? OR id = ?",

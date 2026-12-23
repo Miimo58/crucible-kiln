@@ -18,6 +18,9 @@ PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 MIN_PYTHON = (3, 11)
 CACHESTAT_KERNEL = (6, 5)  # cachestat(2): the dashboard's page-cache figures for the engine's weights
 ENGINE_LINE = re.compile(r"\bcrucible_(prefill|decode|turn)\b")
+# The request lines of an external engine: (journalctl -g pattern, their name in a result).
+EXTERNAL_LINES = {"crucible": ("^crucible_(turn|prefill|decode) ", "crucible_* lines"),
+                  "gufo": ("event=completed method=POST path=/v1/(chat/)?completions ", "completion lines")}
 JOURNAL_LINES = 2000  # how far back the engine-line check reads the engine unit's journal
 
 
@@ -200,15 +203,15 @@ def check_external(profile: str, container: str, port: int | None, healthy: bool
                   f"wait while the model loads; then see `podman logs {container}`")
 
 
-def check_external_lines(profile: str, container: str, count: int) -> Result:
+def check_external_lines(profile: str, container: str, count: int, what: str = "crucible_* lines") -> Result:
     name = f"engine log {profile}"
     if count:
-        return Result(name, PASS, f"crucible_* lines of {container} are in the journal")
-    return Result(name, WARN, f"no crucible_* lines of {container} since it started",
+        return Result(name, PASS, f"{what} of {container} are in the journal")
+    return Result(name, WARN, f"no {what} of {container} since it started",
                   "send one request; if none appear, check that podman's log driver is journald (`podman info`)")
 
 
-def count_engine_lines(journal_json: Iterable[str]) -> int:
+def count_engine_lines(journal_json: Iterable[str], line: re.Pattern = ENGINE_LINE) -> int:
     n = 0
     for raw in journal_json:
         try:
@@ -217,7 +220,7 @@ def count_engine_lines(journal_json: Iterable[str]) -> int:
             continue
         if isinstance(msg, list):
             msg = bytes(msg).decode("utf-8", "replace")
-        if isinstance(msg, str) and ENGINE_LINE.search(msg):
+        if isinstance(msg, str) and line.search(msg):
             n += 1
     return n
 
@@ -283,11 +286,13 @@ def gather_external(cfg, run: Run, healthy: Callable[[int], bool]) -> list[Resul
         out.append(check_external(p.name, p.container_name, rt.port if rt else None, healthy(rt.port) if rt else None))
         if rt:
             # Only this container's lines, and only request lines: an engine can log a line for every scrape.
+            pattern, what = EXTERNAL_LINES.get(p.engine, EXTERNAL_LINES["crucible"])
             code, text = run(["journalctl", "--user", "--no-pager", "--output=json", "-n", "20",
-                              "-g", "^crucible_(turn|prefill|decode) ", f"--since=@{int(rt.started_at)}",
+                              "-g", pattern, f"--since=@{int(rt.started_at)}",
                               f"CONTAINER_NAME={p.container_name}"])
             out.append(check_external_lines(p.name, p.container_name,
-                                            count_engine_lines(text.splitlines()) if code == 0 else 0))
+                                            count_engine_lines(text.splitlines(), re.compile(pattern)) if code == 0 else 0,
+                                            what))
     return [check_podman(error), *out]
 
 

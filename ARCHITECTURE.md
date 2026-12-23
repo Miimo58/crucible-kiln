@@ -571,7 +571,7 @@ estimated.
   again after 5 minutes at the earliest, and a repair that worked is not
   repeated within 60 s (monotonic time, so a clock step does not matter).
 
-### External engines (`engines/external.py`, `collect/kv_pool.py`)
+### External engines (`engines/external.py`, `collect/kv_pool.py`, `collect/slots.py`)
 
 A profile with `[profiles.<name>.external]` names a container that something else starts and stops. A
 configuration holds only managed or only external profiles. Kiln writes no unit, runs no `systemctl`, sends
@@ -595,6 +595,13 @@ no request to generate text, and refuses every switch and stop (409). The gatewa
 - Tokens from before Kiln looked are not charted: a request that runs at the first snapshot, and one that
   Crucible resumed after a pause (a new number whose count includes the earlier tokens).
 - Every request is stored as `direct`, from this machine, with no `join_miss` event.
+- A Gufo profile (`engine = "gufo"`) is read from `GET /slots` instead, which `collect/slots.py` turns into a
+  snapshot of the same shape. The page gives the prompt's progress and its exact cached part, so neither is
+  estimated, and the running draft counts. It has no time of its own, so the time of the read stands in.
+  Its request number (`id_task`) is not the journal's (`request=r12`): a completion line ends the one stream
+  with the same prompt size, and with none or several the next snapshot does. A request that waits for a
+  session is not on the page, so it shows once it starts. Gufo prints no sizes that the memory map knows:
+  GPU memory stays unitemized.
 
 ### Admission hold: a planned switch without 503 (`engines/admission.py`)
 

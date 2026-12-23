@@ -268,6 +268,8 @@ container_name = "crucible-nemochonk"
 - The container needs a fixed name, a `--port` argument, that port published on 127.0.0.1, and podman's
   `journald` log driver. Kiln must run as the user that owns the container.
 - Keep `context` and `slots` equal to the engine's `--ctx` and `--streams`.
+- For a Gufo container, set `engine = "gufo"`. Keep `context` and `slots` equal to its `--context` and
+  `--sessions`. Crucible and Gufo profiles can be in the same file.
 - External and managed profiles cannot be in the same file.
 - Install only the `kiln-dash` unit. The gateway is not used.
 - Do not add `PrivateTmp`, `ProtectSystem` or other mount options to the unit: after a boot, the first podman

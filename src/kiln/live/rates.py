@@ -372,8 +372,10 @@ class LiveState:
         self.prefill_rates[profile] = rate
 
     def set_prefill_progress(self, profile: str, done: int, total: int, elapsed_s: float | None = None,
-                             at: float | None = None, step: int | None = None, req: int | None = None) -> None:
+                             at: float | None = None, step: int | None = None, req: int | None = None,
+                             cached: int | None = None) -> None:
         """Attach an engine progress report. With its timing, the browser estimates between reports.
+        cached: the prompt's cached tokens, from an engine that says so (Gufo); else they are worked out.
 
         Engine lines carry the engine's request number (`req`), not the gateway's id: with one stream
         prefilling the line is its own; with several, live/pairing.py decides or leaves it unattached.
@@ -400,13 +402,13 @@ class LiveState:
             # start (the live cost prices it), decided once, from its first line as for a prefill.
             if target.prompt is None:
                 first = add_report(Track(), Report(done, total, elapsed, at), chunk=self.prefill_chunks.get(profile),
-                                   rate=self._first_chunk_rate(target, elapsed, at), step=step)
+                                   rate=self._first_chunk_rate(target, elapsed, at), step=step, cached=cached)
                 target.prompt = prompt_of(first)
             return
         if req is not None and target.engine_req is None:
             target.engine_req = req
         track = add_report(target.prefill, Report(done, total, elapsed, at), rate=self._first_chunk_rate(target, elapsed, at),
-                           chunk=self.prefill_chunks.get(profile), step=step)
+                           chunk=self.prefill_chunks.get(profile), step=step, cached=cached)
         if track == target.prefill:  # a repeated, late or stray line
             return
         target.prefill, target.prefill_step = track, step

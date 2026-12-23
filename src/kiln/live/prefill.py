@@ -59,15 +59,18 @@ class Track:
 
 
 def add_report(track: Track, rep: Report, *, rate: float | None, chunk: int | None,
-               step: int | None = None) -> Track:
+               step: int | None = None, cached: int | None = None) -> Track:
     """The track with `rep`. rate: tok/s for the start when this is the first report (the profile's recent
-    rate, shared by the prompts prefilling now); chunk, step: the engine's chunk and fixed boundary."""
+    rate, shared by the prompts prefilling now); chunk, step: the engine's chunk and fixed boundary; cached: the
+    start itself, when the engine gives it."""
     reports = track.reports
     if reports and reports[-1].total != rep.total and len(reports) >= 2:
         # One stream is one prompt, so another size means a pairing went wrong (live/pairing.py). After
         # two reports that agree the new one is the stray; after one, the old one may be.
         return track
     if not reports or reports[-1].total != rep.total:
+        if cached is not None:
+            return Track((rep,), min(cached, rep.done), False, True)
         start, estimated = _start(rep, rate, chunk, step)
         return Track((rep,), start, estimated, rate is not None)
     if rep.elapsed <= reports[-1].elapsed:

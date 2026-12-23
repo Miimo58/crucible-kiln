@@ -258,7 +258,7 @@ class Dash:
             for name in cfg.profiles:
                 self.live.engine_counted(name)
             self.kv_poller = KvPoolPoller(self._ready_runtime, lambda: self.manager.runtime, self.live,
-                                          self._external_stream, clock)
+                                          self._external_stream, clock, lambda name: cfg.profiles[name].engine)
             if isinstance(self.manager, ExternalManager):
                 self.manager.alive = self.kv_poller.alive
         self.kv_pool: dict[str, dict] = {}
@@ -456,11 +456,14 @@ class Dash:
                     self._tick_wake.set()
             elif kind == "continuation":
                 self.live.set_continuation(note[1], note[2])
-            elif kind == "decode_drafts" and self.kv_poller:  # the tokens come from kv-pool
+            elif kind == "decode_drafts" and self.kv_poller:  # the tokens come from the snapshots
                 self.kv_poller.on_drafts(*note[1:6])
             elif kind == "turn" and self.kv_poller:
                 _, profile, req, completion, decode_s, split, ts = note
                 self.kv_poller.on_turn(profile, req, ts, completion=completion, decode_s=decode_s, split=split)
+            elif kind == "finished" and self.kv_poller:
+                _, profile, prompt, completion, decode_s, ts = note
+                self.kv_poller.on_finished(profile, ts, prompt=prompt, completion=completion, decode_s=decode_s)
             elif kind == "decode_drafts":
                 self.live.set_decode_drafts(note[1], note[2], note[3], note[4], tokens=note[6], elapsed_s=note[7],
                                             at=note[5])
