@@ -13,7 +13,8 @@ const CELLS = [
     sub: (hw) => (hw.ambient_c != null ? `ambient ${f.celsius(hw.ambient_c)}` : 'board sensor'),
     tone: (hw) => heat(hw.mem_board_c, HOT.mem_board_c) },
   { key: 'power', label: 'APU power', value: (hw) => (hw.power_w == null ? f.DASH : `${Math.round(hw.power_w)} W`), sub: () => 'package' },
-  { key: 'fan', label: 'Fan', value: (hw) => (hw.fan_rpm == null ? f.DASH : `${f.int(hw.fan_rpm)}`), sub: () => 'rpm' },
+  { key: 'fan', label: 'Fan', value: (hw) => (hw.fan_rpm == null ? f.DASH : `${f.int(hw.fan_rpm)}`),
+    sub: (hw) => (hw.fans_rpm ? `${hw.fans_rpm.map(f.int).join(' / ')} rpm` : 'rpm') },
   { key: 'gpu', label: 'GPU busy', value: (hw) => (hw.gpu_busy_pct == null ? f.DASH : `${Math.round(hw.gpu_busy_pct)}%`),
     bar: (hw) => hw.gpu_busy_pct / 100, sub: () => 'gfx activity' },
   { key: 'gtt', label: 'GTT used', value: (hw) => f.gibNum(hw.gtt_used_bytes, 1), sub: (hw) => `of ${f.gib(hw.gtt_total_bytes, 0)} · ${f.gib(hw.gtt_total_bytes - hw.gtt_used_bytes, 0)} free`,
@@ -49,6 +50,7 @@ export default {
       const now = store.now();
       const stale = !hw || !store.isLive() || now - hw.ts > STALE_S;
       el.classList.toggle('is-stale', stale);
+      el.classList.toggle('no-mem', Boolean(hw) && hw.mem_board_c == null); // not every board has the sensor
       setText(age, hw ? f.ago(hw.ts, now) : f.DASH);
       for (const x of cells) {
         setText(x.value, hw ? x.c.value(hw) : f.DASH);

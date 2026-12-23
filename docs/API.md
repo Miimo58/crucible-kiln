@@ -103,6 +103,7 @@ except for the rack panel's shared screen (`panel` below).
   "hw": {"ts": 1790870000.0, "tctl_c": 68.5, "edge_c": 64.0, "mem_board_c": 49.9,
          "power_w": 100.1, "fan_rpm": 1784, "gpu_busy_pct": 99, "gtt_used_bytes": 29400000000,
          "gtt_total_bytes": 133143986176, "ram_avail_bytes": 85000000000, "profile": "balanced",
+         "fans_rpm": [1784, 1760, 900], // AXB35 boards only: every fan; fan_rpm is then the fastest
          "vram_used_bytes": 268435456, "vram_total_bytes": 536870912,   // amdgpu mem_info_vram_*
          "sclk_mhz": 2900,              // the pp_dpm_sclk level marked current; absent when none is marked
          "mem": {"ts": 1790869995.0,    // RAM by part and the engine's disk use, read every 10 s

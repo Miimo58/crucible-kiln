@@ -428,6 +428,9 @@ body[data-activity='decode'] .arch { background: var(--red); }
 
 /* ---------- hardware ---------- */
 .panel-hardware { padding: 0; display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: var(--rule); background: var(--ink); }
+/* A board without a memory sensor: no tile for it, and the other cells close the gap. */
+.panel-hardware.no-mem { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.no-mem .hw-mem { display: none; }
 .hw-cell { background: var(--paper); padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .hw-vrow { display: flex; align-items: baseline; gap: 5px; }
 .hw-v { font: 400 28px/1 var(--display); letter-spacing: -.02em; white-space: nowrap; }
@@ -662,8 +665,9 @@ body[data-activity='decode'] .arch { background: var(--red); }
 }
 @media (max-width: 1240px) {
   .hl-up { display: none; }
-  .panel-hardware { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .panel-hardware, .panel-hardware.no-mem { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .hw-meta { grid-column: span 2; }
+  .no-mem .hw-meta { grid-column: span 3; }
   .usage-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto auto; }
   .usage-table { grid-column: 1 / -1; grid-row: 2; }
   .usage-ring { grid-column: 2; grid-row: 1; }
@@ -727,10 +731,11 @@ body[data-activity='decode'] .arch { background: var(--red); }
   .last-grid:has(> .last-draft:not([hidden])) { grid-template-columns: repeat(2, 1fr); }
   .last-grid > div { flex-direction: column; align-items: flex-start; gap: 6px; }
   .last-grid dd { font-size: 24px; min-width: 0; text-align: left; }  /* stacked: a wider value moves nothing */
-  .panel-hardware { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .panel-hardware, .panel-hardware.no-mem { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .host-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .host-card { grid-template-columns: 1fr; }
   .hw-meta { grid-column: 1 / -1; flex-direction: row; justify-content: space-between; align-items: center; }
+  .no-mem .hw-meta { grid-column: auto; }
   .hw-v { font-size: 24px; }
   .usage-body { grid-template-columns: 1fr; }
   .usage-table, .usage-ring, .usage-bars { grid-column: 1; grid-row: auto; }

@@ -1,4 +1,7 @@
-"""Hardware readings from sysfs and /proc (a Strix Halo desktop: k10temp, amdgpu, cros_ec).
+"""Hardware readings from sysfs and /proc (a Strix Halo desktop: k10temp, amdgpu, and the board's EC).
+
+The EC driver is cros_ec on a Framework Desktop. On Sixunited AXB35 boards (Corsair AI Workstation 300,
+GMKtec EVO-X2) it is the out-of-tree ec_su_axb35, which has its own class directory instead of hwmon.
 
 hwmon numbers change across boots, so sensors are found by name and label on
 every scan. A sensor that can't be read is left out rather than reported as 0.
@@ -65,6 +68,11 @@ class Sensors:
                 return float(m[1]) if m else None
         return None
 
+    def _axb35_fans(self) -> list[float]:
+        """The speeds of an AXB35 board's fans (two CPU fans, then the system fan); 0 is a stopped fan."""
+        d = self.root / "class/ec_su_axb35"
+        return [v for i in (1, 2, 3) if (v := _num(d / f"fan{i}/rpm")) is not None]
+
     def _mem_available(self) -> float | None:
         text = _read(self.proc / "meminfo") or ""
         for line in text.splitlines():
@@ -79,13 +87,16 @@ class Sensors:
         power = _num(amdgpu / "power1_average", 1e6) if amdgpu else None
         if power is None and amdgpu:
             power = _num(amdgpu / "power1_input", 1e6)
+        fans = self._axb35_fans()
+        fan = _num(ec / "fan1_input") if ec else None
         data = {
             "tctl_c": self._temp(k10, "Tctl"),
             "edge_c": self._temp(amdgpu, "edge"),
             "ec_cpu_c": self._temp(ec, "cpu@4c"),
             "mem_board_c": self._temp(ec, "mainboard_memory@4d"),
             "ambient_c": self._temp(ec, "mainboard_ambient@4d"),
-            "fan_rpm": _num(ec / "fan1_input") if ec else None,
+            "fan_rpm": fan if fan is not None else max(fans, default=None),
+            "fans_rpm": fans or None,
             "power_w": round(power, 1) if power is not None else None,
             "gpu_busy_pct": _num(gpu / "gpu_busy_percent") if gpu else None,
             "gtt_used_bytes": _num(gpu / "mem_info_gtt_used") if gpu else None,
@@ -94,6 +105,7 @@ class Sensors:
             "vram_total_bytes": _num(gpu / "mem_info_vram_total") if gpu else None,
             "sclk_mhz": self._sclk_mhz(gpu) if gpu else None,
             "ram_avail_bytes": self._mem_available(),
-            "profile": _read(self.root / "firmware/acpi/platform_profile"),
+            "profile": _read(self.root / "firmware/acpi/platform_profile")
+            or _read(self.root / "class/ec_su_axb35/apu/power_mode"),
         }
         return {k: v for k, v in data.items() if v is not None}
