@@ -14,7 +14,8 @@ Never counted twice:
 - So does one resumed after a pause: Crucible gives it a new number and counts its earlier tokens again.
 - A request whose turn line arrived does not come back from a snapshot taken before its end.
 
-Gufo's page becomes a snapshot of the same shape in collect/slots.py, which lists what differs.
+Gufo's page becomes a snapshot of the same shape in collect/slots.py, which lists what differs. A Crucible model
+without a pool answers `supported: false`: only then the poller also reads `GET /v1/requests` (collect/requests.py).
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from typing import Callable
 
 import aiohttp
 
-from kiln.collect import slots
+from kiln.collect import requests, slots
 from kiln.engines.external import ExternalRuntime
 from kiln.live.rates import LiveState
 
@@ -99,6 +100,7 @@ class KvPoolPoller:
         self._answer: tuple[ExternalRuntime, float] | None = None  # the last container that answered, and when
         self._container: str | None = None
         self._at: float | None = None  # the last snapshot's own time; None: none read since the engine was ready
+        self._listed = False  # the last snapshot came from /v1/requests, whose entry can outlive its turn line
         self._running: dict[int, _Request] = {}
         self._ended: OrderedDict[int, None] = OrderedDict()  # numbers whose turn line arrived
         self._seen: OrderedDict[int, None] = OrderedDict()  # numbers that had a stream
@@ -117,10 +119,14 @@ class KvPoolPoller:
                     ok, snapshot = await self._read(session, rt.port, PATHS.get(engine, PATH))
                     if engine == "gufo":
                         snapshot = slots.snapshot(snapshot, self.clock())
-                    # The engine can stop, or another container start, while the read waits.
+                    # The engine can stop, or another container start, while a read waits.
                     if ok and self.ready() == rt:
                         self.answered(rt)
-                        self.apply(snapshot, rt)
+                        if engine != "gufo" and _dict(snapshot).get("supported") is False:  # a model without a pool
+                            ok, answer = await self._read(session, rt.port, requests.PATH)
+                            snapshot = requests.snapshot(answer, self.clock())
+                        if ok and self.ready() == rt:
+                            self.apply(snapshot, rt)
                 await asyncio.sleep(max(0.0, self.poll_s - (time.monotonic() - start)))
 
     async def _read(self, session: aiohttp.ClientSession, port: int, path: str) -> tuple[bool, object]:
@@ -164,7 +170,8 @@ class KvPoolPoller:
             return
         if ts == self._at:  # a busy engine returns its last snapshot again
             return
-        first, self._at = self._at is None, ts
+        before, self._at = self._at, ts
+        self._listed = snapshot.get("listed") is True
         tokens = _dict(snapshot.get("tokens"))
         self.latest = PoolFigures(rt.container_id, ts, _count(_dict(snapshot.get("segments")).get("allocated_bytes")),
                                   _count(tokens.get("active_tokens")), _count(tokens.get("total_tokens")))
@@ -172,8 +179,8 @@ class KvPoolPoller:
         for n in [n for n in self._running if n not in items]:
             self._end(n)
         for n, it in items.items():
-            if n not in self._ended:
-                r = self._running.get(n) or self._start(n, it, ts, rt, first)
+            if self._listed or n not in self._ended:
+                r = self._running.get(n) or self._start(n, it, ts, rt, before)
                 self._detail(r, it, ts, rt.profile, n)
                 self._progress(r, it["generated_tokens"], ts)
                 if "drafts" in it and it["drafts"][0]:
@@ -187,15 +194,17 @@ class KvPoolPoller:
         if r.first is None and it["generated_tokens"] and it.get("decode_s"):
             r.prefill_end = ts - it["decode_s"]
 
-    def _start(self, n: int, it: dict, ts: float, rt: ExternalRuntime, first: bool) -> _Request:
+    def _start(self, n: int, it: dict, ts: float, rt: ExternalRuntime, before: float | None) -> _Request:
         # A paused request's age counts from its pause, so its start is not known.
         age = (_num(it.get("age_s")) or 0.0) if it.get("state") != "paused" else 0.0
         started = max(rt.started_at, ts - age)
+        if self._listed and before is not None:  # its age counts the queue too: it had no slot at the last read
+            started = max(started, before)
         r = _Request(f"{rt.container_id[:12]}-{n}", 0, started, started=started,
                      prompt=_count(it.get("prompt_tokens")))
         event = {"type": "req.start", "id": r.rid, "ts": started, "profile": rt.profile, **self.describe(rt.profile)}
         generated = it["generated_tokens"]
-        if generated and (first or _count(it.get("paused_count")) or n in self._seen):
+        if generated and (before is None or _count(it.get("paused_count")) or n in self._seen):
             # Its tokens so far were made before Kiln looked, or under another number: only new ones count.
             r.total, r.at, r.first = generated, ts, started
             event |= {"total": generated, "first_token": started}
@@ -266,7 +275,8 @@ class KvPoolPoller:
     def on_turn(self, profile: str, n: int, ts: float, *, completion: int | None, decode_s: float | None,
                 split: bool) -> None:
         """A request's turn line: its last tokens, then its end. split: the line also counts the tokens of the job
-        that continued a closed think block, which has its own number and stream."""
+        that continued a closed think block, which has its own number and stream. An entry of /v1/requests counts
+        both, and it can go on after this line (other choices, a retry): there the list ends the stream."""
         if not self._current(profile, ts):
             return
         self._note(self._ended, n)
@@ -274,11 +284,13 @@ class KvPoolPoller:
         r = self._running.get(n)
         if r is None:
             return
-        if completion is not None and not split:
+        if completion is not None and (self._listed or not split):
             if r.first is None and decode_s is not None:
                 r.prefill_end = ts - decode_s
-            self._progress(r, completion, ts)
-        self._end(n)
+            if not self._listed or completion > r.total:  # else other choices go on: no count, no new time
+                self._progress(r, completion, ts)
+        if not self._listed:
+            self._end(n)
 
     def on_finished(self, profile: str, ts: float, *, prompt: int | None, completion: int | None,
                     decode_s: float | None) -> None:

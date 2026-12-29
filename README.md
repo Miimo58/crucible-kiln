@@ -36,7 +36,7 @@ and an engine switch. The file is also in this repo: [docs/media/kiln-film.mp4](
 - **Engine switching.** Switch between packs (for example 4.05 and 3.05 bpw) from the dashboard or with
   `kiln switch`. Requests that arrive during a switch wait for the new engine. They do not fail.
 - **Engines that something else starts.** Kiln can also only watch a Crucible or Gufo container that LlamaStash
-  or Podman starts and stops. It then reads the journal, the engine's status page (`kv-pool` or `/slots`) and
+  or Podman starts and stops. It then reads the journal, the engine's status page (`kv-pool`, `/v1/requests` or `/slots`) and
   `podman inspect`, and needs no gateway ([setup](docs/QUICKSTART.md#option-watch-an-engine-that-something-else-starts)).
 - **History and usage.** A chart of tokens per second, for 15 minutes to 30 days. Each request with its
   tokens, time to first token and rate. The usage of each client device, and an optional price for

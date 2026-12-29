@@ -573,7 +573,7 @@ estimated.
   again after 5 minutes at the earliest, and a repair that worked is not
   repeated within 60 s (monotonic time, so a clock step does not matter).
 
-### External engines (`engines/external.py`, `collect/kv_pool.py`, `collect/slots.py`)
+### External engines (`engines/external.py`, `collect/kv_pool.py`, `collect/slots.py`, `collect/requests.py`)
 
 A profile with `[profiles.<name>.external]` names a container that something else starts and stops. A
 configuration holds only managed or only external profiles. Kiln writes no unit, runs no `systemctl`, sends
@@ -604,6 +604,11 @@ no request to generate text, and refuses every switch and stop (409). The gatewa
   with the same prompt size, and with none or several the next snapshot does. A request that waits for a
   session is not on the page, so it shows once it starts. Gufo prints no sizes that the memory map knows:
   GPU memory stays unitemized.
+- A Crucible model without a pool (Muse Glimmer) answers kv-pool with `supported: false`. Only then the poller
+  also reads `GET /v1/requests`, which `collect/requests.py` turns into a snapshot of the same shape. Prefill
+  progress still comes from the journal, and there are no pool figures. A queued request shows once it has a
+  slot. An entry can go on after its `crucible_turn` line (other choices, a retry), so that line only adds
+  tokens, and the stream ends when it leaves the list. Crucible logs each of these reads.
 
 ### Admission hold: a planned switch without 503 (`engines/admission.py`)
 
